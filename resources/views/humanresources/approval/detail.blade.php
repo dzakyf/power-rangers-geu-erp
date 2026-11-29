@@ -198,7 +198,7 @@
         @endif
 
 
-        {{{-- Section 2d: Rincian Produk Berdasarkan PR --}}
+        {{-- Section 2d: Rincian Produk Berdasarkan PR --}}
         @if(!empty($prItems) && count($prItems) > 0)
             @php
                 $prHeader = $prContext ?? null;
@@ -335,12 +335,15 @@
                                             <div class="d-flex flex-column align-items-center gap-1">
                                                 @foreach($itemFiles as $fIdx => $f)
                                                     <div class="d-inline-flex align-items-center gap-1" title="{{ $f['file_name'] }}">
-                                                        <button type="button"
-                                                                class="btn btn-sm btn-outline-primary py-0 px-2"
-                                                                title="Lihat Lampiran: {{ $f['file_name'] }}"
-                                                                onclick="ApprovalOpenAttachmentPreview(@json($f['url']), @json($f['file_name']), @json($f['ext']), {{ $f['is_preview'] ? 'true' : 'false' }});">
-                                                            <i class="fe fe-eye"></i>
-                                                        </button>
+                                                    <button type="button"
+                                                            class="btn btn-sm btn-outline-primary py-0 px-2 btn-pr-attachment-preview"
+                                                            title="Lihat Lampiran: {{ $f['file_name'] }}"
+                                                            data-url="{{ $f['url'] }}"
+                                                            data-filename="{{ $f['file_name'] }}"
+                                                            data-ext="{{ $f['ext'] }}"
+                                                            data-preview="{{ $f['is_preview'] ? '1' : '0' }}">
+                                                        <i class="fe fe-eye"></i>
+                                                    </button>
                                                         <span class="text-truncate d-inline-block text-start small" style="max-width: 78px;">
                                                             {{ $f['file_name'] }}
                                                         </span>
@@ -365,6 +368,254 @@
                 </div>
             </div>
         @endif
+
+
+        {{-- Section 2e: Rincian Produk Berdasarkan PO (PURCHASE_ORDER) --}}
+        @php
+            $isPurchaseOrderTask = strtoupper(trim((string) $task->Request_Type)) === 'PURCHASE_ORDER';
+            $poHeader = null;
+            $poItems = collect();
+
+            if ($isPurchaseOrderTask) {
+                $poHeader = DB::table('purchase_order')
+                    ->where('Approval_Request_ID', (int) $task->Request_ID)
+                    ->orWhere('PO_No', (string) $task->Request_No)
+                    ->first();
+
+                if ($poHeader && !empty($poHeader->PO_No)) {
+                    $poItems = DB::table('purchase_order_dtl')
+                        ->where('PO_No', $poHeader->PO_No)
+                        ->orderBy('ID', 'asc')
+                        ->get();
+                }
+            }
+        @endphp
+
+        @if($isPurchaseOrderTask && $poItems->isNotEmpty())
+            @php
+                $poNoLabel = $poHeader->PO_No ?? $task->Request_No;
+                $poTotal = 0;
+            @endphp
+            <div class="mt-4 border rounded p-3 bg-white">
+                <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 border-bottom pb-2 mb-3">
+                    <h6 class="fw-bold text-primary mb-0">
+                        <i class="fe fe-shopping-cart me-2"></i>Rincian Produk Berdasarkan PO — {{ $poNoLabel }}
+                    </h6>
+                    <span class="badge bg-light text-secondary border">{{ $poItems->count() }} Item</span>
+                </div>
+
+                @if($poHeader)
+                    <div class="row g-2 small mb-3">
+                        <div class="col-md-4"><strong>Departemen PO:</strong> {{ $poHeader->Department ?: '-' }}</div>
+                        <div class="col-md-4"><strong>PIC / Pemohon:</strong> {{ $poHeader->PIC ?: ($poHeader->Process_By ?: '-') }}</div>
+                        <div class="col-md-4"><strong>Tipe / Ref PR:</strong> {{ $poHeader->Purchase_Type ?: '-' }} ({{ $poHeader->PR_No ?: '-' }})</div>
+                        @if(!empty($poHeader->Remark))
+                            <div class="col-12"><strong>Catatan PO:</strong> {{ $poHeader->Remark }}</div>
+                        @endif
+                    </div>
+                @endif
+
+                <div class="table-responsive">
+                    <table class="table table-sm table-bordered table-hover align-middle mb-0" style="font-size: 0.82rem;">
+                        <thead class="table-light">
+                            <tr>
+                                <th class="text-center" style="width: 45px;">No</th>
+                                <th style="width: 120px;">Kode Produk</th>
+                                <th>Nama / Spesifikasi Produk</th>
+                                <th class="text-end" style="width: 55px;">Qty</th>
+                                <th style="width: 75px;">Satuan</th>
+                                <th class="text-end text-nowrap" style="width: 150px;">Harga Satuan</th>
+                                <th class="text-end text-nowrap" style="width: 155px;">Subtotal</th>
+                                <th class="text-center text-nowrap" style="width: 130px;">Lampiran</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach($poItems as $idx => $it)
+                                @php
+                                    $row = (array) $it;
+                                    $qty = (float) ($row['Qty'] ?? $row['qty'] ?? 0);
+                                    $price = (float) ($row['Price'] ?? $row['Unit_Price'] ?? 0);
+                                    $subtotal = isset($row['Subtotal']) && is_numeric($row['Subtotal'])
+                                        ? (float) $row['Subtotal']
+                                        : (isset($row['Total']) && is_numeric($row['Total']) ? (float) $row['Total'] : ($qty * $price));
+                                    $poTotal += $subtotal;
+
+                                    $code = $row['Product_Code'] ?? $row['Item_Code'] ?? '-';
+                                    $name = $row['Product_Desc'] ?? $row['Description'] ?? '-';
+                                    $spec = $row['Specification'] ?? '';
+                                    $cat = $row['Category'] ?? '';
+                                    $subCat = $row['Sub_Category'] ?? '';
+                                    $unit = $row['Unit'] ?? $row['UOM'] ?? 'PCS';
+
+                                    $metaParts = array_filter([
+                                        $cat ? 'Kategori: ' . $cat : '',
+                                        $subCat ? 'Sub Kategori: ' . $subCat : '',
+                                    ]);
+
+                                    $rawAtt = trim((string) ($row['Attachment'] ?? ''));
+                                    $itemFiles = [];
+                                    if ($rawAtt !== '') {
+                                        $decodedJson = json_decode($rawAtt, true);
+                                        $parts = is_array($decodedJson) ? $decodedJson : explode(',', $rawAtt);
+
+                                        foreach ($parts as $part) {
+                                            $rawVal = is_array($part)
+                                                ? trim((string) ($part['url'] ?? $part['path'] ?? $part['file'] ?? ''))
+                                                : trim((string) $part, " \t\n\r\0\x0B\"'[]");
+
+                                            if ($rawVal === '') {
+                                                continue;
+                                            }
+
+                                            if (preg_match('/^https?:\/\//i', $rawVal)) {
+                                                $fileUrl = $rawVal;
+                                            } else {
+                                                $normalized = ltrim(str_replace('\\', '/', $rawVal), '/');
+                                                if (str_starts_with($normalized, 'public/')) {
+                                                    $normalized = substr($normalized, 7);
+                                                }
+                                                $fileUrl = url($normalized);
+                                            }
+
+                                            $fileName = basename(parse_url($fileUrl, PHP_URL_PATH) ?: $rawVal);
+                                            $ext = strtolower(pathinfo($fileName, PATHINFO_EXTENSION));
+
+                                            $itemFiles[] = [
+                                                'file_name'  => $fileName ?: $rawVal,
+                                                'ext'        => $ext,
+                                                'url'        => $fileUrl,
+                                                'is_preview' => in_array($ext, ['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'pdf'], true),
+                                            ];
+                                        }
+                                    }
+                                @endphp
+                                <tr>
+                                    <td class="text-center">{{ $idx + 1 }}</td>
+                                    <td><code class="fw-semibold">{{ $code }}</code></td>
+                                    <td>
+                                        <div class="fw-semibold text-dark">{{ $name }}</div>
+                                        @if($spec)
+                                            <div class="text-muted small">Spec: {{ $spec }}</div>
+                                        @endif
+                                        @if(!empty($metaParts))
+                                            <div class="text-secondary" style="font-size: 0.74rem;">{{ implode(' • ', $metaParts) }}</div>
+                                        @endif
+                                    </td>
+                                    <td class="text-end">{{ rtrim(rtrim(number_format($qty, 2, ',', '.'), '0'), ',') }}</td>
+                                    <td>{{ $unit }}</td>
+                                    <td class="text-end text-nowrap">Rp {{ number_format($price, 2, ',', '.') }}</td>
+                                    <td class="text-end text-nowrap fw-semibold">Rp {{ number_format($subtotal, 2, ',', '.') }}</td>
+                                    <td class="text-center">
+                                        @if(!empty($itemFiles))
+                                            <div class="d-flex flex-column align-items-center gap-1">
+                                                @foreach($itemFiles as $f)
+                                                    <div class="d-inline-flex align-items-center gap-1" title="{{ $f['file_name'] }}">
+                                                        <button type="button"
+                                                                class="btn btn-sm btn-outline-primary py-0 px-2 btn-pr-attachment-preview"
+                                                                title="Lihat Lampiran: {{ $f['file_name'] }}"
+                                                                data-url="{{ $f['url'] }}"
+                                                                data-filename="{{ $f['file_name'] }}"
+                                                                data-ext="{{ $f['ext'] }}"
+                                                                data-preview="{{ $f['is_preview'] ? '1' : '0' }}">
+                                                            <i class="fe fe-eye"></i>
+                                                        </button>
+                                                        <span class="text-truncate d-inline-block text-start small" style="max-width: 78px;">
+                                                            {{ $f['file_name'] }}
+                                                        </span>
+                                                    </div>
+                                                @endforeach
+                                            </div>
+                                        @else
+                                            <span class="text-muted">-</span>
+                                        @endif
+                                    </td>
+                                </tr>
+                            @endforeach
+                        </tbody>
+                        <tfoot class="table-light">
+                            <tr>
+                                <th colspan="6" class="text-end fw-bold">Total Item PO</th>
+                                <th class="text-end text-nowrap fw-bold text-success">Rp {{ number_format($poTotal, 2, ',', '.') }}</th>
+                                <th></th>
+                            </tr>
+                        </tfoot>
+                    </table>
+                </div>
+            </div>
+        @endif
+
+        {{-- Modal Preview Lampiran PR --}}
+        <div class="modal fade" id="modalPrAttachmentPreview" tabindex="-1" aria-hidden="true">
+            <div class="modal-dialog modal-lg modal-dialog-centered modal-dialog-scrollable">
+                <div class="modal-content border-0 shadow">
+                    <div class="modal-header py-2">
+                        <h6 class="modal-title fw-bold mb-0" id="modalPrAttachmentTitle">Preview Lampiran</h6>
+                        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                    </div>
+                    <div class="modal-body text-center bg-light" id="modalPrAttachmentBody" style="min-height: 260px;">
+                    </div>
+                    <div class="modal-footer py-2">
+                        <a href="#" target="_blank" rel="noopener noreferrer" id="modalPrAttachmentExternalLink" class="btn btn-sm btn-primary">
+                            <i class="fe fe-external-link me-1"></i> Buka Tab Baru
+                        </a>
+                        <button type="button" class="btn btn-sm btn-secondary" data-bs-dismiss="modal">Tutup</button>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <script>
+if (typeof window.ApprovalOpenAttachmentPreview !== 'function') {
+    window.ApprovalOpenAttachmentPreview = function (url, fileName, ext, isPreview) {
+        if (!url) return;
+
+        var titleEl = document.getElementById('modalPrAttachmentTitle');
+        var bodyEl  = document.getElementById('modalPrAttachmentBody');
+        var linkEl  = document.getElementById('modalPrAttachmentExternalLink');
+        var modalEl = document.getElementById('modalPrAttachmentPreview');
+
+        if (titleEl) titleEl.innerText = fileName || 'Preview Lampiran';
+        if (linkEl) linkEl.href = url;
+
+        var lowerExt = String(ext || '').toLowerCase();
+        var isImg = ['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp'].indexOf(lowerExt) !== -1;
+        var canEmbed = Boolean(isPreview) || isImg || lowerExt === 'pdf';
+
+        if (bodyEl) {
+            if (isImg) {
+                bodyEl.innerHTML = '<img src="' + encodeURI(url) + '" alt="" class="img-fluid rounded" style="max-height: 70vh; object-fit: contain;">';
+            } else if (canEmbed) {
+                bodyEl.innerHTML = '<iframe src="' + encodeURI(url) + '" style="width: 100%; height: 68vh; border: 0;" title="Preview File"></iframe>';
+            } else {
+                bodyEl.innerHTML = '<div class="py-4 text-muted"><i class="fe fe-file fs-24 d-block mb-2"></i>Format file <strong>.' + (lowerExt || '-') + '</strong> tidak mendukung preview langsung di modal.<br>Silakan klik tombol <strong>Buka Tab Baru</strong> untuk melihat atau mengunduh file.</div>';
+            }
+        }
+
+        if (modalEl && typeof bootstrap !== 'undefined' && bootstrap.Modal) {
+            bootstrap.Modal.getOrCreateInstance(modalEl).show();
+        } else if (modalEl && typeof window.jQuery !== 'undefined' && typeof window.jQuery(modalEl).modal === 'function') {
+            window.jQuery(modalEl).modal('show');
+        } else {
+            window.open(url, '_blank', 'noopener,noreferrer');
+        }
+    };
+}
+
+if (!window.__prAttachmentClickBound) {
+    window.__prAttachmentClickBound = true;
+    document.addEventListener('click', function (e) {
+        var btn = e.target.closest ? e.target.closest('.btn-pr-attachment-preview') : null;
+        if (!btn) return;
+        e.preventDefault();
+        window.ApprovalOpenAttachmentPreview(
+            btn.getAttribute('data-url') || '',
+            btn.getAttribute('data-filename') || '',
+            btn.getAttribute('data-ext') || '',
+            btn.getAttribute('data-preview') === '1'
+        );
+    });
+}
+</script>
         
 
         {{-- Section 2c: Detail & Dokumen BAST Asset Handover / Return --}}
@@ -584,3 +835,7 @@
     </div>
 </div>
 @endif
+
+
+
+

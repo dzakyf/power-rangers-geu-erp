@@ -24,6 +24,7 @@ class ApprovalPolicyController extends Controller
         'Over_Plafon'       => 'Status Over Plafon (YES / NO)',
         'Supplies_Type' => 'Jenis Pengadaan (Supplies_Type)',
         'Category' => 'Kategori Anggaran (Category)',
+        'Purchase_Type' => 'Kategori Tipe (Purchase_Type)',
     ];
 
     const CONDITION_OPERATORS = [
