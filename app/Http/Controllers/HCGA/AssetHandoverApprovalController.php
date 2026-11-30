@@ -181,6 +181,7 @@ class AssetHandoverApprovalController extends Controller
             echo "<row id='{$value->ID}'>";
                 echo "<cell>{$nomor}</cell>";
                 echo '<cell>' . htmlspecialchars((string) $value->Purchase_Type) . '</cell>';
+                echo '<cell>' . htmlspecialchars((string) ($value->Asset_No ?? '')) . '</cell>';
                 echo '<cell>' . htmlspecialchars((string) $value->Product_Code) . '</cell>';
                 echo '<cell>' . htmlspecialchars((string) $value->Description) . '</cell>';
                 echo '<cell>' . htmlspecialchars((string) $value->Qty) . '</cell>';
@@ -195,7 +196,6 @@ class AssetHandoverApprovalController extends Controller
                 echo '<cell>' . htmlspecialchars((string) $value->Default_Price) . '</cell>';
                 echo '<cell>' . htmlspecialchars((string) $value->Prices) . '</cell>';
                 echo '<cell>' . htmlspecialchars((string) $value->Received_Date) . '</cell>';
-                echo '<cell>' . htmlspecialchars((string) ($value->Asset_No ?? '')) . '</cell>';
             echo '</row>';
             $nomor++;
         }

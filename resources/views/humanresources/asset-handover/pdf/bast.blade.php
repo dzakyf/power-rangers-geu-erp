@@ -217,7 +217,7 @@
     </tbody>
 </table>
 
-<div class="section-title">Riwayat Persetujuan Digital (ApprovalWorkflowService)</div>
+<div class="section-title">Riwayat Persetujuan Digital</div>
 <table class="grid-table" style="margin-bottom: 12px;">
     <thead>
         <tr>
@@ -241,7 +241,7 @@
             </tr>
         @empty
             <tr>
-                <td colspan="6" class="text-center muted">Belum ada data approval workflow (transaksi legacy / draft awal).</td>
+                <td colspan="6" class="text-center muted">Belum ada data approval (draft awal).</td>
             </tr>
         @endforelse
     </tbody>

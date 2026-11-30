@@ -44,7 +44,7 @@
 							url:me.callBackUrl + encodeURI($(this).val()),
 							success:function(data){
 								try{
-									me.arrData=$.parseJSON(data);
+									me.arrData=(typeof data === "string") ? $.parseJSON(data) : data;
 
 									var arr=me.arrData;
 									var html="";
@@ -178,11 +178,15 @@
 		);
 
 		this.show=function(height){
+			var pos=this.textField.position();
 			this.holder.css({
 				"position":"absolute",
-				"left":this.textField.position().left + "px !important",
-				"top":this.textField.position().top + this.textField.height()  + "px !important",
-				"height":height + "px"
+				"left":pos.left + "px",
+				"top":(pos.top + this.textField.outerHeight()) + "px",
+				"height":"auto",
+				"max-height":"280px",
+				"overflow-y":"auto",
+				"overflow-x":"hidden"
 			});
 
 			this.holder.css({

@@ -37,12 +37,23 @@
                         <label class="form-label small fw-semibold">PIC Approval Pengembalian (Stage 1) <span class="text-danger">*</span></label>
                         <input type="text" id="Return_Lead_Name" class="form-control form-control-sm" value="{{ $ah->Return_Lead_Name ?: $ah->PIC_Name }}" placeholder="Ketik nama PIC Approval pengembalian..." required />
                         <input type="hidden" id="Return_Lead_NIK" value="{{ $ah->Return_Lead_NIK ?: $ah->PIC_NIK }}" />
+                        <div id="Return_Lead_Info" class="mt-1 small">
+                            @php($initReturnLeadNik = $ah->Return_Lead_NIK ?: $ah->PIC_NIK)
+                            @if(!empty($initReturnLeadNik))
+                                <span class="badge bg-info text-white">NIK: {{ $initReturnLeadNik }}</span>
+                            @endif
+                        </div>
                         <div class="form-text">Diambil dari tabel employment (jika sama dengan pembuat pengajuan return, Stage 1 otomatis dilewati ke Penerima Pengembalian).</div>
                     </div>
                     <div class="col-md-6">
                         <label class="form-label small fw-semibold">Penerima Pengembalian Aset (Stage 2) <span class="text-danger">*</span></label>
                         <input type="text" id="Return_Receiver_Name" class="form-control form-control-sm" value="{{ $ah->Return_Receiver_Name ?? '' }}" placeholder="Ketik nama penerima pengembalian (GA/ICT)..." required />
                         <input type="hidden" id="Return_Receiver_NIK" value="{{ $ah->Return_Receiver_NIK ?? '' }}" />
+                        <div id="Return_Receiver_Info" class="mt-1 small">
+                            @if(!empty($ah->Return_Receiver_NIK))
+                                <span class="badge bg-info text-white">NIK: {{ $ah->Return_Receiver_NIK }}</span>
+                            @endif
+                        </div>
                         <div class="form-text">Approver Tahap 2 dari tabel employment (pihak yang menerima aset kembali).</div>
                     </div>
                 </div>
@@ -50,7 +61,7 @@
                 <h6 class="fw-bold text-primary border-bottom pb-2 mb-3">3. Detail Item Pengembalian (Centang &amp; Isi Jumlah/Tanggal Pengembalian)</h6>
                 <div id="gridAssetHandoverDetail" style="width:100%;height:220px;background-color:white;overflow:hidden"></div>
 
-                <h6 class="fw-bold text-primary border-bottom pb-2 mt-4 mb-2">4. Cetak BAST Return (mPDF) &amp; Lampiran Pendukung (Opsional)</h6>
+                <h6 class="fw-bold text-primary border-bottom pb-2 mt-4 mb-2">4. Cetak BAST Return &amp; Lampiran Pendukung (Opsional)</h6>
                 @include('humanresources.asset-handover.partials.bast-panel', [
                     'handoverNo'  => $ah->Handover_No,
                     'docType'     => 'RETURN',
@@ -88,13 +99,24 @@
     </div>
 </div>
 
-<script src="{{ asset('jquery.coolautosuggest.js') }}"></script>
+<script src="{{ asset('jquery.coolautosuggest.js') }}?v={{ filemtime(public_path('jquery.coolautosuggest.js')) }}"></script>
 <script src="{{ asset('jquery.coolfieldset.js') }}"></script>
 <script>
     var isFullyReturned = {{ strtoupper((string) ($ah->Status ?? '')) === 'RETURNED' ? 'true' : 'false' }};
 
+    function renderReturnEmpInfo($target, result) {
+        if (!result || !result.id) {
+            $target.empty();
+            return;
+        }
+        var parts = ['NIK: ' + result.id];
+        if (result.department || result.thumbnail) parts.push(result.department || result.thumbnail);
+        if (result.position) parts.push(result.position);
+        $target.html($('<span class="badge bg-info text-white"></span>').text(parts.join(' • ')));
+    }
+
     $("#Return_Lead_Name").coolautosuggest({
-        url: "hrd-asset-handover-search-employee?chars=",
+        url: "{{ url('hrd-asset-handover-search-employee') }}?chars=",
         showThumbnail: false,
         showDescription: true,
         idField: $("#Return_Lead_NIK"),
@@ -104,14 +126,16 @@
             if (result != null) {
                 $("#Return_Lead_Name").val(result.data);
                 $("#Return_Lead_NIK").val(result.id);
+                renderReturnEmpInfo($("#Return_Lead_Info"), result);
             }
         }
     }).on('input', function() {
         $("#Return_Lead_NIK").val('');
+        $("#Return_Lead_Info").empty();
     });
 
     $("#Return_Receiver_Name").coolautosuggest({
-        url: "hrd-asset-handover-search-employee?chars=",
+        url: "{{ url('hrd-asset-handover-search-employee') }}?chars=",
         showThumbnail: false,
         showDescription: true,
         idField: $("#Return_Receiver_NIK"),
@@ -121,24 +145,26 @@
             if (result != null) {
                 $("#Return_Receiver_Name").val(result.data);
                 $("#Return_Receiver_NIK").val(result.id);
+                renderReturnEmpInfo($("#Return_Receiver_Info"), result);
             }
         }
     }).on('input', function() {
         $("#Return_Receiver_NIK").val('');
+        $("#Return_Receiver_Info").empty();
     });
 
     AssetHandoverDetail = new dhtmlXGridObject('gridAssetHandoverDetail');
     AssetHandoverDetail.setImagePath("dhtmlx/imgs/");
-    AssetHandoverDetail.setHeader("Pilih,Purchase Type,Product Code,Product Desc,Qty,Product Brand,Product Type,Specification,Condition,Measurement,Note,Category,SubCat,Price@unit,Total Price,Received Date,Status,Returned Qty,Returned Condition,Returned Date,Returned Remark,Asset No");
-    AssetHandoverDetail.setInitWidths("50,100,100,120,60,100,100,150,100,80,120,100,100,0,0,100,100,100,120,110,150,120");
-    AssetHandoverDetail.setColTypes("ch,ro,ro,ro,ron,ro,ro,ro,ro,ro,ro,ro,ro,ron,ron,ro,ro,edn,ed,dhxCalendar,txt,ro");
-    AssetHandoverDetail.setColAlign("center,left,center,left,right,left,center,left,left,center,left,center,center,right,right,center,center,right,left,center,left,center");
-    AssetHandoverDetail.setColSorting("int,str,str,str,int,str,str,str,str,str,str,str,str,int,int,str,str,int,str,str,str,str");
+    AssetHandoverDetail.setHeader("Pilih,Purchase Type,Asset No,Product Code,Product Desc,Qty,Product Brand,Product Type,Specification,Condition,Measurement,Note,Category,SubCat,Price@unit,Total Price,Received Date,Status,Returned Qty,Returned Condition,Returned Date,Returned Remark");
+    AssetHandoverDetail.setInitWidths("50,100,130,105,130,60,100,100,150,100,80,120,100,100,0,0,100,100,100,120,110,150");
+    AssetHandoverDetail.setColTypes("ch,ro,ro,ro,ro,ron,ro,ro,ro,ro,ro,ro,ro,ro,ron,ron,ro,ro,edn,ed,dhxCalendar,txt");
+    AssetHandoverDetail.setColAlign("center,left,center,center,left,right,left,center,left,left,center,left,center,center,right,right,center,center,right,left,center,left");
+    AssetHandoverDetail.setColSorting("int,str,str,str,str,int,str,str,str,str,str,str,str,str,int,int,str,str,int,str,str,str");
     AssetHandoverDetail.setEditable(!isFullyReturned);
     AssetHandoverDetail.setDateFormat("%Y-%m-%d");
     AssetHandoverDetail.enableKeyboardSupport(true);
-    AssetHandoverDetail.setColumnHidden(13, true);
     AssetHandoverDetail.setColumnHidden(14, true);
+    AssetHandoverDetail.setColumnHidden(15, true);
     AssetHandoverDetail.setSkin("dhx_skyblue");
     AssetHandoverDetail.enableMultiline(true);
 
@@ -158,7 +184,7 @@
     AssetHandoverDetail.init();
 
     function isReturnRowLocked(rId) {
-        var st = String(AssetHandoverDetail.cells(rId, 16).getValue() || '').toUpperCase().trim();
+        var st = String(AssetHandoverDetail.cells(rId, 17).getValue() || '').toUpperCase().trim();
         return st === 'RETURNED' || st === 'RETURN_PENDING';
     }
 
@@ -212,7 +238,7 @@
             var returnableCount = 0;
             var pendingCount = 0;
             AssetHandoverDetail.forEachRow(function(rId) {
-                var st = String(AssetHandoverDetail.cells(rId, 16).getValue() || '').toUpperCase().trim();
+                var st = String(AssetHandoverDetail.cells(rId, 17).getValue() || '').toUpperCase().trim();
                 if (st === 'RETURNED' || st === 'RETURN_PENDING') {
                     if (st === 'RETURN_PENDING') pendingCount++;
                     AssetHandoverDetail.cells(rId, 0).setValue(0);
@@ -312,11 +338,11 @@
                         validationError = "Item yang sudah RETURN_PENDING / RETURNED tidak dapat diajukan kembali.";
                         break;
                     }
-                    var origQty = Number(AssetHandoverDetail.cells(ele, 4).getValue()) || 0;
-                    var retQtyRaw = String(AssetHandoverDetail.cells(ele, 17).getValue() || '').trim();
+                    var origQty = Number(AssetHandoverDetail.cells(ele, 5).getValue()) || 0;
+                    var retQtyRaw = String(AssetHandoverDetail.cells(ele, 18).getValue() || '').trim();
                     var retQty = Number(retQtyRaw);
-                    var retCond = String(AssetHandoverDetail.cells(ele, 18).getValue() || '').trim();
-                    var retDate = String(AssetHandoverDetail.cells(ele, 19).getValue() || '').trim();
+                    var retCond = String(AssetHandoverDetail.cells(ele, 19).getValue() || '').trim();
+                    var retDate = String(AssetHandoverDetail.cells(ele, 20).getValue() || '').trim();
 
                     if (retQtyRaw === '' || isNaN(retQty) || retQty <= 0) {
                         validationError = "Jumlah pengembalian (Returned Qty) harus berupa angka lebih besar dari 0.";

@@ -2728,6 +2728,11 @@ Route::get('/rfq-print', [ProcurementController::class, 'printRFQ']);
 Route::post('/rfq-send-wa', [ProcurementController::class, 'sendRFQWhatsApp']);
 Route::post('/rfq-send-email', [ProcurementController::class, 'sendRFQEmail']);
 
+// Route::post('cancel-rfq-quotation', [ProcurementController::class, 'cancelRFQQuotation']);
+
+
+Route::post('cancel-quotation', [ProcurementController::class, 'cancelQuotation']);
+
 // Create PO Emergency (Bypass PR / RFQ / QTN)
 Route::get('/po-emergency-form', [ProcurementController::class, 'createEmergencyPOForm'])->name('po.emergency.form');
 Route::post('/po-emergency-store', [ProcurementController::class, 'storeEmergencyPO'])->name('po.emergency.store');
@@ -6370,6 +6375,14 @@ Route::post('/po-send-email', [ProcurementController::class, 'sendPOEmail'])->na
     Route::get("$hcAssetHandoverPref-detail-data", [HCGAAssetHandoverController::class, 'detailData']);
     Route::post("$hcAssetHandoverPref-detail-submit", [HCGAAssetHandoverController::class, 'update']);
     Route::get("$hcAssetHandoverPref-log", [HCGAAssetHandoverController::class, 'log']);
+    Route::get("$hcAssetHandoverPref-search-employee", [HCGAAssetHandoverController::class, 'searchEmployee']);
+    Route::get("$hcAssetHandoverPref-bast-print", [HCGAAssetHandoverController::class, 'bastPrint']);
+    Route::get("$hcAssetHandoverPref-bast-list", [HCGAAssetHandoverController::class, 'bastList']);
+    Route::post("$hcAssetHandoverPref-bast-upload", [HCGAAssetHandoverController::class, 'bastUpload']);
+    Route::get("$hcAssetHandoverPref-bast-preview/{id}", [HCGAAssetHandoverController::class, 'bastPreview']);
+    Route::get("$hcAssetHandoverPref-bast-download/{id}", [HCGAAssetHandoverController::class, 'bastDownload']);
+    Route::post("$hcAssetHandoverPref-bast-delete", [HCGAAssetHandoverController::class, 'bastDelete']);
+    Route::get("$hcAssetHandoverPref-bast-modal", [HCGAAssetHandoverController::class, 'bastModal']);
 
     $hcAssetHandoverConfirmPref = "$hcAssetHandoverPref-confirmation";
     Route::get("$hcAssetHandoverConfirmPref-index", [HCGAAssetHandoverApprovalController::class, 'index']);
@@ -6384,6 +6397,7 @@ Route::post('/po-send-email', [ProcurementController::class, 'sendPOEmail'])->na
     Route::get("$hcAssetHandoverReturnPref-detail", [HCGAAssetHandoverReturnedController::class, 'detail']);
     Route::get("$hcAssetHandoverReturnPref-detail-data", [HCGAAssetHandoverReturnedController::class, 'detailData']);
     Route::post("$hcAssetHandoverReturnPref-detail-submit", [HCGAAssetHandoverReturnedController::class, 'storeDetail']);
+    Route::post("$hcAssetHandoverReturnPref-submit", [HCGAAssetHandoverReturnedController::class, 'submitReturn']);
 
     $hcAssetHandoverReturnApprovePref = "$hcAssetHandoverReturnPref-approval";
     Route::get("$hcAssetHandoverReturnApprovePref-index", [HCGAAssetHandoverReturnedApprovalController::class, 'index']);

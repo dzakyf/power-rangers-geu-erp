@@ -15,20 +15,23 @@
     }
     $quotationDisplay = count($quotationNumbers) > 0 ? implode(', ', $quotationNumbers) : '-';
 
-   // 2. Cek item mana saja di PR ini yang SUDAH dibuatkan PO AKTIF (abaikan PO yang CANCELLED)
+    // 2. Cek item mana saja di PR ini yang SUDAH dibuatkan PO AKTIF (abaikan PO yang CANCELLED)
     $orderedItemsRaw = \Illuminate\Support\Facades\DB::table('purchase_order_dtl as pod')
         ->join('purchase_order as po', 'pod.PO_No', '=', 'po.PO_No')
         ->select('pod.Product_Code', 'pod.PO_No', 'po.Supplier')
         ->where('pod.PR_No', $prHeader->PR_No)
         ->where('po.Status', '!=', 'CANCELLED')
+        ->orderBy('po.ID', 'ASC')
         ->get();
 
     $orderedMap = []; // [Product_Code => ['PO_No' => ..., 'Supplier' => ...]]
     foreach ($orderedItemsRaw as $ord) {
-        $orderedMap[$ord->Product_Code] = [
-            'PO_No'    => $ord->PO_No,
-            'Supplier' => $ord->Supplier
-        ];
+        if (!isset($orderedMap[$ord->Product_Code])) {
+            $orderedMap[$ord->Product_Code] = [
+                'PO_No'    => $ord->PO_No,
+                'Supplier' => $ord->Supplier
+            ];
+        }
     }
 
     // 3. Hitung peringkat harga per item (1 = Termurah, dst.)
@@ -49,6 +52,23 @@
             $itemRanks[$item->Product_Code][$supId] = ($rankIndex !== false) ? ($rankIndex + 1) : null;
         }
     }
+
+    // 4. Ambil daftar PO aktif unik berdasarkan po.ID agar tidak terlipat ganda jika master supplier duplikat
+    $activePosList = \Illuminate\Support\Facades\DB::table('purchase_order as po')
+        ->leftJoin('supplier as s', \Illuminate\Support\Facades\DB::raw('po.Supplier COLLATE utf8mb4_unicode_ci'), '=', \Illuminate\Support\Facades\DB::raw('s.Supplier_ID COLLATE utf8mb4_unicode_ci'))
+        ->select(
+            'po.ID',
+            'po.PO_No',
+            'po.Supplier',
+            'po.Total',
+            'po.Status',
+            \Illuminate\Support\Facades\DB::raw('MIN(s.Company_Name) as Company_Name')
+        )
+        ->where('po.PR_No', $prHeader->PR_No)
+        ->where('po.Status', '!=', 'CANCELLED')
+        ->groupBy('po.ID', 'po.PO_No', 'po.Supplier', 'po.Total', 'po.Status')
+        ->orderBy('po.ID', 'ASC')
+        ->get();
 @endphp
 
 <div class="card shadow-sm mt-3 mb-4" style="border-radius: 8px; border: 1.5px solid #0d47a1;">
@@ -95,16 +115,6 @@
         <div class="alert alert-info py-1 px-3 mb-2" style="font-size: 11.5px;">
             <strong>Panduan Split PO:</strong> Centang kotak di sebelah harga vendor pada item yang ingin dibeli dari vendor tersebut, lalu klik tombol <strong>"Buat PO Terpilih"</strong> di bagian bawah kolom vendor. Ulangi untuk vendor berikutnya pada sisa item.
         </div>
-
-        @php
-            $activePosList = \Illuminate\Support\Facades\DB::table('purchase_order as po')
-                ->leftJoin('supplier as s', \Illuminate\Support\Facades\DB::raw('po.Supplier COLLATE utf8mb4_unicode_ci'), '=', \Illuminate\Support\Facades\DB::raw('s.Supplier_ID COLLATE utf8mb4_unicode_ci'))
-                ->select('po.PO_No', 'po.Supplier', 'po.Total', 'po.Status', 's.Company_Name')
-                ->where('po.PR_No', $prHeader->PR_No)
-                ->where('po.Status', '!=', 'CANCELLED')
-                ->orderBy('po.ID', 'ASC')
-                ->get();
-        @endphp
 
         @if(count($activePosList) > 0)
         <div class="mb-2 p-2 rounded" style="background-color: #f1f8e9; border: 1px solid #aed581;">
@@ -201,24 +211,23 @@
                                             {{ number_format($quotedPrice, 0, ',', '.') }}
                                         </span>
 
-                                        
-                                       {{-- Indikator Panah Kotak --}}
-                                            @if($rank === 1)
-                                                <span style="display:inline-flex; align-items:center;" title="Harga Termurah">
-                                                    <span style="display:inline-block; width:18px; height:18px; line-height:18px; text-align:center; background-color:#388e3c; color:#ffffff; border-radius:3px; font-size:11px; font-weight:bold; margin-right:4px;">&#11015;</span>
-                                                    <strong style="font-size:13px; color:#000;">1</strong>
-                                                </span>
-                                            @elseif($rank === $maxRank && $maxRank > 1)
-                                                <span style="display:inline-flex; align-items:center;" title="Harga Termahal">
-                                                    <span style="display:inline-block; width:18px; height:18px; line-height:18px; text-align:center; background-color:#d32f2f; color:#ffffff; border-radius:3px; font-size:11px; font-weight:bold; margin-right:4px;">&#11014;</span>
-                                                    <strong style="font-size:13px; color:#000;">{{ $rank }}</strong>
-                                                </span>
-                                            @else
-                                                <span style="display:inline-flex; align-items:center;" title="Harga Menengah">
-                                                    <span style="display:inline-block; width:18px; height:18px; line-height:18px; text-align:center; background-color:#fbc02d; color:#ffffff; border-radius:3px; font-size:11px; font-weight:bold; margin-right:4px;">&#10145;</span>
-                                                    <strong style="font-size:13px; color:#000;">{{ $rank }}</strong>
-                                                </span>
-                                            @endif
+                                        {{-- Indikator Panah Kotak --}}
+                                        @if($rank === 1)
+                                            <span style="display:inline-flex; align-items:center;" title="Harga Termurah">
+                                                <span style="display:inline-block; width:18px; height:18px; line-height:18px; text-align:center; background-color:#388e3c; color:#ffffff; border-radius:3px; font-size:11px; font-weight:bold; margin-right:4px;">&#11015;</span>
+                                                <strong style="font-size:13px; color:#000;">1</strong>
+                                            </span>
+                                        @elseif($rank === $maxRank && $maxRank > 1)
+                                            <span style="display:inline-flex; align-items:center;" title="Harga Termahal">
+                                                <span style="display:inline-block; width:18px; height:18px; line-height:18px; text-align:center; background-color:#d32f2f; color:#ffffff; border-radius:3px; font-size:11px; font-weight:bold; margin-right:4px;">&#11014;</span>
+                                                <strong style="font-size:13px; color:#000;">{{ $rank }}</strong>
+                                            </span>
+                                        @else
+                                            <span style="display:inline-flex; align-items:center;" title="Harga Menengah">
+                                                <span style="display:inline-block; width:18px; height:18px; line-height:18px; text-align:center; background-color:#fbc02d; color:#ffffff; border-radius:3px; font-size:11px; font-weight:bold; margin-right:4px;">&#10145;</span>
+                                                <strong style="font-size:13px; color:#000;">{{ $rank }}</strong>
+                                            </span>
+                                        @endif
                                     </div>
                                 @else
                                     <span class="text-muted font-italic">Belum ada harga</span>
@@ -280,7 +289,6 @@
 $(document).off('change', '.chk-split-po').on('change', '.chk-split-po', function() {
     var productCode = $(this).data('product');
     if ($(this).is(':checked')) {
-        // Uncheck vendor lain untuk item yang sama
         $('.chk-split-po[data-product="' + productCode + '"]').not(this).prop('checked', false);
     }
     hitungTotalSplitPO();
@@ -289,7 +297,6 @@ $(document).off('change', '.chk-split-po').on('change', '.chk-split-po', functio
 function hitungTotalSplitPO() {
     var vendorSummary = {};
 
-    // Inisialisasi semua vendor dari tombol Buat PO yang ada di footer
     $('[id^="btn-split-po-"]').each(function() {
         var supId = $(this).attr('id').replace('btn-split-po-', '');
         vendorSummary[supId] = { count: 0, subtotal: 0, taxpct: 11 };
@@ -328,7 +335,7 @@ function hitungTotalSplitPO() {
 function batalkanPO(prNo, poNo) {
     var alasan = prompt('Masukkan alasan pembatalan untuk ' + poNo + ':\n(Item di dalam PO ini akan dikembalikan agar bisa dipilih ulang di Matrix)');
     if (alasan === null) {
-        return; // User menekan tombol Cancel pada prompt
+        return;
     }
 
     $.post("{{ url('cancel-po') }}", {
@@ -351,9 +358,6 @@ function batalkanPO(prNo, poNo) {
         alert(msg);
     });
 }
-
-
-
 
 // 2. Fitur Cepat: Auto-centang semua harga termurah (Rank 1)
 function autoCentangTermurah() {
@@ -390,6 +394,10 @@ function buatSplitPO(prNo, rfqNo, supplierId, vendorName) {
         return;
     }
 
+    var btn = $(document.getElementById('btn-split-po-' + supplierId));
+    var originalHtml = btn.html();
+    btn.prop('disabled', true).html('Memproses...');
+
     $.post("{{ url('generate-split-po') }}", {
         _token: "{{ csrf_token() }}",
         pr_no: prNo,
@@ -399,7 +407,6 @@ function buatSplitPO(prNo, rfqNo, supplierId, vendorName) {
     }, function(res) {
         if (res.status === 'success') {
             alert(res.message);
-            // Refresh Matrix v3 agar item yang sudah jadi PO langsung terkunci & sisa item bisa dibuatkan PO ke vendor lain
             if (typeof openComparisonMatrix === 'function') {
                 openComparisonMatrix(prNo, 3);
             } else {
@@ -407,10 +414,12 @@ function buatSplitPO(prNo, rfqNo, supplierId, vendorName) {
             }
         } else {
             alert(res.message || 'Gagal menerbitkan Split PO.');
+            btn.prop('disabled', false).html(originalHtml);
         }
     }).fail(function(err) {
         var msg = (err.responseJSON && err.responseJSON.message) ? err.responseJSON.message : 'Terjadi kesalahan saat menerbitkan Split PO.';
         alert(msg);
+        btn.prop('disabled', false).html(originalHtml);
     });
 }
 </script>

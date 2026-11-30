@@ -95,10 +95,11 @@
     }
 
     .QTN-row-cancelled,
-    .QTN-row-cancelled td {
+    .QTN-row-cancelled td,
+    table.dhtmlx_skin_dhx_skyblue tr.QTN-row-cancelled td {
         background-color: #FEE2E2 !important;
         color: #991B1B !important;
-        font-weight: 600;
+        font-weight: 600 !important;
     }
 </style>
 
@@ -121,7 +122,7 @@
         <div>
             <h2 class="QTN-card-title">Daftar QTN Multi-Vendor</h2>
             <div class="QTN-card-subtitle">
-                Pilih satu baris QTN pada tabel di bawah, lalu klik tombol aksi untuk input/lihat Quotation atau membuka Matrik Quotation.
+                Pilih satu baris QTN pada tabel di bawah, lalu klik tombol aksi untuk input/lihat Quotation, membuka Matrik Quotation, atau Cancel.
             </div>
         </div>
         <span class="QTN-pill-badge">
@@ -145,9 +146,9 @@
                 <i class="fas fa-tasks"></i> Matrik Quotation
             </button>
 
-        <button type="button" id="BtnCancelQTN" class="btn btn-danger QTN-action-btn shadow-sm" onclick="cancelSelectedQTN()">
-            <i class="fas fa-ban"></i> Cancel
-        </button>
+            <button type="button" id="BtnCancelQTN" class="btn btn-danger QTN-action-btn shadow-sm" onclick="cancelQuotation()">
+                <i class="fas fa-ban"></i> Cancel
+            </button>
         </div>
 
         <div class="d-flex flex-wrap align-items-center" style="gap: 8px;">
@@ -174,10 +175,140 @@ function getSelectedQTNRow() {
     return selectedQTN;
 }
 
+function isCancelledStatus(st) {
+    var val = String(st || '').trim().toUpperCase();
+    return val === 'CANCELLED' || val === 'CANCELED';
+}
 
+function applyCancelledRowStyles() {
+    QTN.forEachRow(function(rowId) {
+        var cell = QTN.cells(rowId, 7);
+        var statusVal = cell ? cell.getValue() : '';
+        if (isCancelledStatus(statusVal)) {
+            QTN.setRowTextStyle(rowId, "background-color:#FEE2E2; color:#991B1B; font-weight:600;");
+            QTN.setRowClass(rowId, "QTN-row-cancelled");
+        }
+    });
+}
 
+function updateCancelButtonState() {
+    var selectedId = QTN.getSelectedId();
+    var btn = document.getElementById('BtnCancelQTN');
+    if (!btn) return;
 
+    if (!selectedId) {
+        btn.disabled = false;
+        return;
+    }
 
+    var cell = QTN.cells(selectedId, 7);
+    var statusVal = String(cell ? cell.getValue() : '').trim().toUpperCase();
+    btn.disabled = isCancelledStatus(statusVal) || statusVal === 'AWARDED';
+}
+
+function cancelSelectedQTN() {
+    var selectedQTN = getSelectedQTNRow();
+    if (!selectedQTN) return;
+
+    var cell = QTN.cells(selectedQTN, 7);
+    var statusVal = String(cell ? cell.getValue() : '').trim().toUpperCase();
+
+    if (isCancelledStatus(statusVal)) {
+        alert("QTN " + selectedQTN + " sudah berstatus CANCELLED.");
+        return;
+    }
+    if (statusVal === 'AWARDED') {
+        alert("QTN " + selectedQTN + " sudah berstatus AWARDED dan tidak dapat dibatalkan.");
+        return;
+    }
+
+    var reason = prompt("Masukkan alasan cancel QTN " + selectedQTN + " (agar dapat kembali diproses di Request For Quotation):", "Cancel dari menu Quotation untuk kembali ke Request For Quotation");
+    if (reason === null) return;
+
+    $.ajax({
+        url: "{{ url('cancel-rfq-quotation') }}",
+        type: "POST",
+        data: {
+            _token: "{{ csrf_token() }}",
+            rfq_no: selectedQTN,
+            qtn_no: selectedQTN,
+            reason: reason
+        },
+        success: function(res) {
+            if (res.status === 'success') {
+                alert(res.message);
+                refreshQTNGrid();
+            } else {
+                alert(res.message || "Gagal membatalkan QTN.");
+            }
+        },
+        error: function(xhr) {
+            var msg = (xhr.responseJSON && xhr.responseJSON.message)
+                ? xhr.responseJSON.message
+                : "Terjadi kesalahan saat membatalkan QTN.";
+            alert(msg);
+        }
+    });
+}
+
+function cancelQuotation() {
+    var selectedQTN = getSelectedQTNRow();
+    if (!selectedQTN) return;
+
+    var cell = QTN.cells(selectedQTN, 7);
+    var statusVal = String(cell ? cell.getValue() : '').trim().toUpperCase();
+
+    if (statusVal === 'DRAFT') {
+        alert("QTN " + selectedQTN + " sudah berstatus DRAFT dan ada di menu RFQ.");
+        return;
+    }
+
+    if (statusVal === 'RESPONDED') {
+        alert("QTN " + selectedQTN + " sudah berstatus RESPONDED dan tidak dapat dikembalikan ke DRAFT.");
+        return;
+    }
+
+    if (statusVal === 'AWARDED') {
+        alert("QTN " + selectedQTN + " sudah berstatus AWARDED dan tidak dapat dikembalikan ke DRAFT.");
+        return;
+    }
+
+    var reason = prompt(
+        "Masukkan alasan mengembalikan " + selectedQTN + " menjadi DRAFT (kembali ke menu RFQ):",
+        "Dikembalikan ke DRAFT dari menu Quotation"
+    );
+    if (reason === null) return;
+
+    $.ajax({
+        url: "{{ url('cancel-quotation') }}",
+        type: "POST",
+        data: {
+            _token: "{{ csrf_token() }}",
+            qtn_no: selectedQTN,
+            rfq_no: selectedQTN,
+            reason: reason
+        },
+        success: function(res) {
+            if (res && res.status === 'success') {
+                alert(res.message);
+                refreshQTNGrid();
+            } else {
+                alert((res && res.message) ? res.message : "Gagal mengembalikan QTN ke DRAFT.");
+            }
+        },
+        error: function(xhr, status, err) {
+            var msg = "";
+            if (xhr.responseJSON && xhr.responseJSON.message) {
+                msg = xhr.responseJSON.message;
+            } else if (xhr.responseText) {
+                msg = xhr.responseText.replace(/<[^>]*>?/gm, '').trim().substring(0, 250);
+            } else {
+                msg = err || status || "Terjadi kesalahan saat membatalkan QTN.";
+            }
+            alert("HTTP " + xhr.status + ": " + msg);
+        }
+    });
+}
 
 
 function bukaMatriksPerbandingan(versi) {
@@ -207,7 +338,7 @@ function QTNDecryptID() {
 
     $('#ComparisonDiv').empty();
     $('#QTNDiv').html('<div class="text-center p-4 bg-white rounded border"><i class="fas fa-spinner fa-spin fa-2x text-success"></i><p class="mt-2 mb-0 small text-muted">Memuat rincian QTN &amp; Quotation...</p></div>');
-    $('#QTNDiv').load("{{ url('qtn-create-detail') }}?QTN=" + encodeURIComponent(QTNMID), function() {
+    $('#QTNDiv').load("{{ url('qtn-create-detail') }}?rfq=" + encodeURIComponent(QTNMID), function() {
         $('html, body').animate({ scrollTop: $('#QTNDiv').offset().top - 70 }, 400);
     });
 }
@@ -231,6 +362,15 @@ QTN.setEditable(false);
 QTN.enableMultiline(true);
 QTN.setSkin("dhx_skyblue");
 QTN.init();
+
+QTN.attachEvent("onXLE", function() {
+    applyCancelledRowStyles();
+    updateCancelButtonState();
+});
+
+QTN.attachEvent("onSelect", function() {
+    updateCancelButtonState();
+});
 
 // Memuat data XML dari endpoint Laravel
 QTN.load("{{ url('xml-purchasing-quotation') }}");

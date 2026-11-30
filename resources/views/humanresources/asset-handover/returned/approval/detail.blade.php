@@ -38,7 +38,7 @@
                 <h6 class="fw-bold text-primary border-bottom pb-2 mb-3">2. Detail Item Pengembalian</h6>
                 <div id="gridAssetHandoverDetail" style="width:100%;height:220px;background-color:white;overflow:hidden"></div>
 
-                <h6 class="fw-bold text-primary border-bottom pb-2 mt-4 mb-2">3. Cetak BAST Return (mPDF) &amp; Lampiran Pendukung (Opsional)</h6>
+                <h6 class="fw-bold text-primary border-bottom pb-2 mt-4 mb-2">3. Cetak BAST Return &amp; Lampiran Pendukung (Opsional)</h6>
                 @include('humanresources.asset-handover.partials.bast-panel', [
                     'handoverNo'  => $ah->Handover_No,
                     'docType'     => 'RETURN',
@@ -89,14 +89,14 @@
 <script>
     AssetHandoverDetail = new dhtmlXGridObject('gridAssetHandoverDetail');
     AssetHandoverDetail.setImagePath("dhtmlx/imgs/");
-    AssetHandoverDetail.setHeader("No,Purchase Type,Product Code,Product Desc,Qty,Product Brand,Product Type,Specification,Condition,Measurement,Note,Category,SubCat,Price@unit,Total Price,Received Date,Status,Returned Qty,Returned Condition,Returned Date,Returned Remark,Asset No");
-    AssetHandoverDetail.setInitWidths("45,100,100,120,60,100,100,150,100,80,120,100,100,0,0,100,105,100,120,110,150,120");
-    AssetHandoverDetail.setColTypes("ro,ro,ro,ro,ron,ro,ro,ro,ro,ro,ro,ro,ro,ron,ron,ro,ro,ron,ro,ro,ro,ro");
-    AssetHandoverDetail.setColAlign("center,left,center,left,right,left,center,left,left,center,left,center,center,right,right,center,center,right,left,center,left,center");
-    AssetHandoverDetail.setColSorting("int,str,str,str,int,str,str,str,str,str,str,str,str,int,int,str,str,int,str,str,str,str");
+    AssetHandoverDetail.setHeader("No,Purchase Type,Asset No,Product Code,Product Desc,Qty,Product Brand,Product Type,Specification,Condition,Measurement,Note,Category,SubCat,Price@unit,Total Price,Received Date,Status,Returned Qty,Returned Condition,Returned Date,Returned Remark");
+    AssetHandoverDetail.setInitWidths("45,100,130,105,130,60,100,100,150,100,80,120,100,100,0,0,100,105,100,120,110,150");
+    AssetHandoverDetail.setColTypes("ro,ro,ro,ro,ro,ron,ro,ro,ro,ro,ro,ro,ro,ro,ron,ron,ro,ro,ron,ro,ro,ro");
+    AssetHandoverDetail.setColAlign("center,left,center,center,left,right,left,center,left,left,center,left,center,center,right,right,center,center,right,left,center,left");
+    AssetHandoverDetail.setColSorting("int,str,str,str,str,int,str,str,str,str,str,str,str,str,int,int,str,str,int,str,str,str");
     AssetHandoverDetail.setEditable(false);
-    AssetHandoverDetail.setColumnHidden(13, true);
     AssetHandoverDetail.setColumnHidden(14, true);
+    AssetHandoverDetail.setColumnHidden(15, true);
     AssetHandoverDetail.setSkin("dhx_skyblue");
     AssetHandoverDetail.enableMultiline(true);
     AssetHandoverDetail.init();

@@ -62,6 +62,9 @@ class AssetListController extends Controller
             echo '<cell>' . $this->xml($dapat->Asset_Type ?? '') . '</cell>';
             echo '<cell>' . $this->xml($dapat->Product_Code ?? '') . '</cell>';
             echo '<cell>' . $this->xml($dapat->Product_Description ?? '') . '</cell>';
+            echo '<cell>' . $this->xml($dapat->User_Responsible ?? '') . '</cell>';
+            echo '<cell>' . $this->xml($dapat->User_Responsible_NIK ?? '') . '</cell>';
+            echo '<cell>' . $this->xml($dapat->User_Sebelumnya ?? '') . '</cell>';
             echo '<cell>' . $this->xml($dapat->Product_Brand ?? '') . '</cell>';
             echo '<cell>' . $this->xml($dapat->Sub_Product_Type ?? '') . '</cell>';
             echo '<cell>' . $this->xml($dapat->Manufacture_Date ?? '') . '</cell>';
@@ -98,8 +101,6 @@ class AssetListController extends Controller
             echo '<cell>' . $this->xml($dapat->KM_Jadwal_PM ?? '') . '</cell>';
             echo '<cell>' . $this->xml($dapat->Interval_PM ?? '') . '</cell>';
             echo '<cell>' . $this->xml($dapat->Tanggal_Penghapusan ?? '') . '</cell>';
-            echo '<cell>' . $this->xml($dapat->User_Responsible ?? '') . '</cell>';
-            echo '<cell>' . $this->xml($dapat->User_Sebelumnya ?? '') . '</cell>';
             echo '<cell>' . $this->xml($dapat->Link_QR ?? '') . '</cell>';
             echo '<cell>' . $this->xml($dapat->QR_Aset ?? '') . '</cell>';
             echo '<cell>' . $this->xml($dapat->Status ?? '') . '</cell>';

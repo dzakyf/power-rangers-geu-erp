@@ -76,13 +76,15 @@ class AssetHandoverController extends Controller
                     'id'          => $row->NIK,
                     'data'        => $row->Name,
                     'thumbnail'   => $row->Department ?? '',
+                    'department'  => $row->Department ?? '',
+                    'position'    => $row->Position ?? '',
                     'description' => $desc,
                     'phone'       => $row->Handphone ?? '',
                 ];
             }
         }
 
-        return response()->json($arr);
+        return response(json_encode($arr), 200, ['Content-Type' => 'text/plain; charset=utf-8']);
     }
 
     public function data(Request $request)
@@ -222,10 +224,12 @@ class AssetHandoverController extends Controller
 
     public function productData()
     {
-        if (stristr($_SERVER['HTTP_ACCEPT'] ?? '', 'application/xhtml+xml')) {
-            header('Content-type: application/xhtml+xml');
-        } else {
-            header('Content-type: text/xml');
+        if (!headers_sent()) {
+            if (stristr($_SERVER['HTTP_ACCEPT'] ?? '', 'application/xhtml+xml')) {
+                header('Content-type: application/xhtml+xml');
+            } else {
+                header('Content-type: text/xml');
+            }
         }
         echo("<?xml version='1.0' encoding='iso-8859-1'?>\n");
 
@@ -275,20 +279,29 @@ class AssetHandoverController extends Controller
         foreach ($availableAssets as $asset) {
             $prod = $productsByCode->get($asset->Product_Code);
             $desc = $asset->Product_Description ?: ($prod->Description ?? '');
-            $spec = $prod->Specification ?? '';
+            $spec = ($asset->Specification ?? '') !== '' ? $asset->Specification : ($prod->Specification ?? '');
             $mainCat = $asset->Asset_Category ?: ($prod->Main_Category ?? '');
             $cat = $asset->Asset_Sub_Category ?: ($prod->Category ?? '');
             $supType = $prod->Supplies_Type ?? ($asset->Asset_Type ?: 'ASSET');
+            $prodType = ($asset->Product_Type ?? '') !== '' ? $asset->Product_Type : ($asset->Asset_Type ?? '');
             $unit = $asset->Unit_Name ?: ($prod->Unit_Name ?? 'Unit');
             $foto = $prod->Foto ?? '';
+            if ($foto === '' && !empty($asset->Photo)) {
+                $rawPhoto = ltrim((string) $asset->Photo, '/');
+                $foto = (strpos($rawPhoto, 'http') === 0)
+                    ? $rawPhoto
+                    : asset(strpos($rawPhoto, 'filevendor/') === 0 ? $rawPhoto : 'filevendor/' . $rawPhoto);
+            }
             $dim = $prod->Dimension ?? '';
             $price = $asset->Buy_Val ?? ($prod->Price ?? 0);
             $brand = $asset->Product_Brand ?: ($prod->Product_Brand ?? '');
 
             echo "<row id=\"asset-{$asset->ID}\">";
                 echo "<cell>{$nomor}</cell>";
-                echo '<cell>' . htmlspecialchars((string) $asset->Product_Code) . '</cell>';
+                echo '<cell>' . htmlspecialchars((string) $asset->Asset_No) . '</cell>';
+                echo '<cell>' . htmlspecialchars((string) ($asset->Product_Code ?? '')) . '</cell>';
                 echo '<cell>' . htmlspecialchars((string) $desc) . '</cell>';
+                echo '<cell>' . htmlspecialchars((string) ($asset->SN ?? '')) . '</cell>';
                 echo '<cell>' . htmlspecialchars((string) $spec) . '</cell>';
                 echo '<cell>' . htmlspecialchars((string) $mainCat) . '</cell>';
                 echo '<cell>' . htmlspecialchars((string) $cat) . '</cell>';
@@ -299,8 +312,7 @@ class AssetHandoverController extends Controller
                 echo '<cell>' . htmlspecialchars((string) $dim) . '</cell>';
                 echo '<cell>' . htmlspecialchars((string) $price) . '</cell>';
                 echo '<cell>' . htmlspecialchars((string) $brand) . '</cell>';
-                echo '<cell>' . htmlspecialchars((string) $asset->Asset_No) . '</cell>';
-                echo '<cell>' . htmlspecialchars((string) ($asset->SN ?? '')) . '</cell>';
+                echo '<cell>' . htmlspecialchars((string) $prodType) . '</cell>';
             echo '</row>';
             $nomor++;
         }
@@ -311,8 +323,10 @@ class AssetHandoverController extends Controller
             if ($supQty > 0) {
                 echo "<row id=\"sup-{$value->ID}\">";
                     echo "<cell>{$nomor}</cell>";
+                    echo '<cell>NON-ASSET</cell>';
                     echo '<cell>' . htmlspecialchars((string) $value->Product_Code) . '</cell>';
                     echo '<cell>' . htmlspecialchars((string) $value->Description) . '</cell>';
+                    echo '<cell></cell>';
                     echo '<cell>' . htmlspecialchars((string) $value->Specification) . '</cell>';
                     echo '<cell>' . htmlspecialchars((string) $value->Main_Category) . '</cell>';
                     echo '<cell>' . htmlspecialchars((string) $value->Category) . '</cell>';
@@ -323,7 +337,6 @@ class AssetHandoverController extends Controller
                     echo '<cell>' . htmlspecialchars((string) $value->Dimension) . '</cell>';
                     echo '<cell>' . htmlspecialchars((string) $value->Price) . '</cell>';
                     echo '<cell>' . htmlspecialchars((string) $value->Product_Brand) . '</cell>';
-                    echo '<cell></cell>';
                     echo '<cell></cell>';
                 echo '</row>';
                 $nomor++;
@@ -469,21 +482,24 @@ class AssetHandoverController extends Controller
     {
         $handoverNo = $handoverNo !== '' ? $handoverNo : trim((string) ($_GET['Handover_No'] ?? ($param['Handover_No'] ?? '')));
         $a = $param[$rowId . '_c1'] ?? '';
-        $b = $param[$rowId . '_c2'] ?? '';
-        $c = $param[$rowId . '_c3'] ?? '';
-        $d = $this->parseNumeric($param[$rowId . '_c4'] ?? 0);
-        $e = $param[$rowId . '_c5'] ?? '';
-        $f = $param[$rowId . '_c6'] ?? '';
-        $g = $param[$rowId . '_c7'] ?? '';
-        $h = $param[$rowId . '_c8'] ?? '';
-        $ix = $param[$rowId . '_c9'] ?? '';
-        $j = $param[$rowId . '_c10'] ?? '';
-        $k = $param[$rowId . '_c11'] ?? '';
-        $l = $param[$rowId . '_c12'] ?? '';
-        $m = $this->parseNumeric($param[$rowId . '_c13'] ?? 0);
-        $n = $this->parseNumeric($param[$rowId . '_c14'] ?? 0);
-        $o = $param[$rowId . '_c15'] ?? null;
-        $assetNo = trim((string) ($param[$rowId . '_c17'] ?? ''));
+        $assetNo = trim((string) ($param[$rowId . '_c2'] ?? ''));
+        if (in_array(strtoupper($assetNo), ['NON-ASSET', 'SUPPLIES', '-'], true)) {
+            $assetNo = '';
+        }
+        $b = $param[$rowId . '_c3'] ?? '';
+        $c = $param[$rowId . '_c4'] ?? '';
+        $d = $this->parseNumeric($param[$rowId . '_c5'] ?? 0);
+        $e = $param[$rowId . '_c6'] ?? '';
+        $f = $param[$rowId . '_c7'] ?? '';
+        $g = $param[$rowId . '_c8'] ?? '';
+        $h = $param[$rowId . '_c9'] ?? '';
+        $ix = $param[$rowId . '_c10'] ?? '';
+        $j = $param[$rowId . '_c11'] ?? '';
+        $k = $param[$rowId . '_c12'] ?? '';
+        $l = $param[$rowId . '_c13'] ?? '';
+        $m = $this->parseNumeric($param[$rowId . '_c14'] ?? 0);
+        $n = $this->parseNumeric($param[$rowId . '_c15'] ?? 0);
+        $o = $param[$rowId . '_c16'] ?? null;
 
         if ($o == '') {
             $o = null;
@@ -539,21 +555,24 @@ class AssetHandoverController extends Controller
         }
 
         $a = $param[$rowId . '_c1'] ?? '';
-        $b = $param[$rowId . '_c2'] ?? '';
-        $c = $param[$rowId . '_c3'] ?? '';
-        $d = $this->parseNumeric($param[$rowId . '_c4'] ?? 0);
-        $e = $param[$rowId . '_c5'] ?? '';
-        $f = $param[$rowId . '_c6'] ?? '';
-        $g = $param[$rowId . '_c7'] ?? '';
-        $h = $param[$rowId . '_c8'] ?? '';
-        $ix = $param[$rowId . '_c9'] ?? '';
-        $j = $param[$rowId . '_c10'] ?? '';
-        $k = $param[$rowId . '_c11'] ?? '';
-        $l = $param[$rowId . '_c12'] ?? '';
-        $m = $this->parseNumeric($param[$rowId . '_c13'] ?? 0);
-        $n = $this->parseNumeric($param[$rowId . '_c14'] ?? 0);
-        $o = $param[$rowId . '_c15'] ?? null;
-        $assetNo = trim((string) ($param[$rowId . '_c17'] ?? ''));
+        $assetNo = trim((string) ($param[$rowId . '_c2'] ?? ''));
+        if (in_array(strtoupper($assetNo), ['NON-ASSET', 'SUPPLIES', '-'], true)) {
+            $assetNo = '';
+        }
+        $b = $param[$rowId . '_c3'] ?? '';
+        $c = $param[$rowId . '_c4'] ?? '';
+        $d = $this->parseNumeric($param[$rowId . '_c5'] ?? 0);
+        $e = $param[$rowId . '_c6'] ?? '';
+        $f = $param[$rowId . '_c7'] ?? '';
+        $g = $param[$rowId . '_c8'] ?? '';
+        $h = $param[$rowId . '_c9'] ?? '';
+        $ix = $param[$rowId . '_c10'] ?? '';
+        $j = $param[$rowId . '_c11'] ?? '';
+        $k = $param[$rowId . '_c12'] ?? '';
+        $l = $param[$rowId . '_c13'] ?? '';
+        $m = $this->parseNumeric($param[$rowId . '_c14'] ?? 0);
+        $n = $this->parseNumeric($param[$rowId . '_c15'] ?? 0);
+        $o = $param[$rowId . '_c16'] ?? null;
 
         if ($o == '') {
             $o = null;
@@ -703,6 +722,51 @@ class AssetHandoverController extends Controller
             ->exists();
     }
 
+    /**
+     * Resolve current holder (User_Responsible) from asset_list for items in a handover.
+     *
+     * @return array<string, array{User_Responsible:string, User_Responsible_NIK:string, Status:string}>
+     */
+    protected function resolveHandoverAssetHolders(string $handoverNo): array
+    {
+        if (!Schema::hasTable('asset_list') || !Schema::hasColumn('asset_handover_dtl', 'Asset_No')) {
+            return [];
+        }
+
+        $assetNos = DB::table('asset_handover_dtl')
+            ->where('Handover_No', $handoverNo)
+            ->whereNotNull('Asset_No')
+            ->where('Asset_No', '!=', '')
+            ->pluck('Asset_No')
+            ->unique()
+            ->values()
+            ->all();
+
+        if (empty($assetNos)) {
+            return [];
+        }
+
+        $selectCols = ['Asset_No', 'User_Responsible', 'Status'];
+        if (Schema::hasColumn('asset_list', 'User_Responsible_NIK')) {
+            $selectCols[] = 'User_Responsible_NIK';
+        }
+
+        $rows = DB::table('asset_list')
+            ->whereIn('Asset_No', $assetNos)
+            ->get($selectCols);
+
+        $map = [];
+        foreach ($rows as $r) {
+            $map[$r->Asset_No] = [
+                'User_Responsible'     => trim((string) ($r->User_Responsible ?? '')),
+                'User_Responsible_NIK' => trim((string) ($r->User_Responsible_NIK ?? '')),
+                'Status'               => trim((string) ($r->Status ?? '')),
+            ];
+        }
+
+        return $map;
+    }
+
     public function detail(Request $request)
     {
         $ah = DB::table('asset_handover')->where('Handover_No', $request->Handover_No)->first();
@@ -722,13 +786,15 @@ class AssetHandoverController extends Controller
         $returnApprovalTrail = !empty($ah->Return_Approval_Request_ID)
             ? app(ApprovalWorkflowService::class)->buildApprovalTrail((int) $ah->Return_Approval_Request_ID)
             : [];
+        $assetHolders = $this->resolveHandoverAssetHolders((string) $ah->Handover_No);
 
         return view('humanresources.asset-handover.detail', compact(
             'ah',
             'bastHandoverDocs',
             'bastReturnDocs',
             'approvalTrail',
-            'returnApprovalTrail'
+            'returnApprovalTrail',
+            'assetHolders'
         ));
     }
 
@@ -739,20 +805,29 @@ class AssetHandoverController extends Controller
             abort(403, 'Anda tidak berwenang mengakses detail handover ini.');
         }
 
-        if (stristr($_SERVER['HTTP_ACCEPT'] ?? '', 'application/xhtml+xml')) {
-            header('Content-type: application/xhtml+xml');
-        } else {
-            header('Content-type: text/xml');
+        if (!headers_sent()) {
+            if (stristr($_SERVER['HTTP_ACCEPT'] ?? '', 'application/xhtml+xml')) {
+                header('Content-type: application/xhtml+xml');
+            } else {
+                header('Content-type: text/xml');
+            }
         }
         echo("<?xml version='1.0' encoding='iso-8859-1'?>\n");
 
         $getHandover = DB::table('asset_handover_dtl')->where('Handover_No', $request->Handover_No)->get();
+        $assetHolders = $this->resolveHandoverAssetHolders((string) $ah->Handover_No);
         $nomor = 1;
         echo '<rows>';
         foreach ($getHandover as $value) {
+            $assetNo = trim((string) ($value->Asset_No ?? ''));
+            $holderName = ($assetNo !== '' && isset($assetHolders[$assetNo]))
+                ? ($assetHolders[$assetNo]['User_Responsible'] ?: 'GA / Pool')
+                : '-';
+
             echo "<row id='{$value->ID}'>";
                 echo "<cell>{$nomor}</cell>";
                 echo '<cell>' . htmlspecialchars((string) $value->Purchase_Type) . '</cell>';
+                echo '<cell>' . htmlspecialchars($assetNo !== '' ? $assetNo : 'NON-ASSET') . '</cell>';
                 echo '<cell>' . htmlspecialchars((string) $value->Product_Code) . '</cell>';
                 echo '<cell>' . htmlspecialchars((string) $value->Description) . '</cell>';
                 echo '<cell>' . htmlspecialchars((string) $value->Qty) . '</cell>';
@@ -768,7 +843,7 @@ class AssetHandoverController extends Controller
                 echo '<cell>' . htmlspecialchars((string) $value->Prices) . '</cell>';
                 echo '<cell>' . htmlspecialchars((string) $value->Received_Date) . '</cell>';
                 echo '<cell>' . htmlspecialchars((string) $value->Status) . '</cell>';
-                echo '<cell>' . htmlspecialchars((string) ($value->Asset_No ?? '')) . '</cell>';
+                echo '<cell>' . htmlspecialchars($holderName) . '</cell>';
             echo '</row>';
 
             $nomor++;

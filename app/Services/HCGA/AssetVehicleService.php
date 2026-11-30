@@ -74,6 +74,9 @@ class AssetVehicleService
                 'Interval_PM',
                 'Tanggal_Penghapusan',
                 'User_Responsible',
+                \Illuminate\Support\Facades\Schema::hasColumn('asset_list', 'User_Responsible_NIK')
+                    ? 'User_Responsible_NIK'
+                    : DB::raw("'' as User_Responsible_NIK"),
                 'User_Sebelumnya',
                 'Link_QR',
                 'QR_Aset',

@@ -145,6 +145,7 @@ class AssetHandoverReturnedController extends Controller
             echo "<row id='{$value->ID}'>";
                 echo '<cell>0</cell>';
                 echo '<cell>' . htmlspecialchars((string) $value->Purchase_Type) . '</cell>';
+                echo '<cell>' . htmlspecialchars((string) ($value->Asset_No ?? '')) . '</cell>';
                 echo '<cell>' . htmlspecialchars((string) $value->Product_Code) . '</cell>';
                 echo '<cell>' . htmlspecialchars((string) $value->Description) . '</cell>';
                 echo '<cell>' . htmlspecialchars((string) $value->Qty) . '</cell>';
@@ -164,7 +165,6 @@ class AssetHandoverReturnedController extends Controller
                 echo '<cell>' . htmlspecialchars((string) ($value->Returned_Condition ?? 'Baik')) . '</cell>';
                 echo '<cell>' . htmlspecialchars((string) ($value->Returned_Date ?? date('Y-m-d'))) . '</cell>';
                 echo '<cell>' . htmlspecialchars((string) ($value->Returned_Remark ?? '')) . '</cell>';
-                echo '<cell>' . htmlspecialchars((string) ($value->Asset_No ?? '')) . '</cell>';
             echo '</row>';
         }
         echo '</rows>';
@@ -211,11 +211,11 @@ class AssetHandoverReturnedController extends Controller
     function storeDetailUpdate(string $rowId, array $param, string $handoverNo = '')
     {
         $check = $param[$rowId . '_c0'] ?? 0;
-        $retQtyRaw = str_replace(',', '', (string) ($param[$rowId . '_c17'] ?? 0));
+        $retQtyRaw = str_replace(',', '', (string) ($param[$rowId . '_c18'] ?? 0));
         $retQty = is_numeric($retQtyRaw) ? (float) $retQtyRaw : 0.0;
-        $retCond = trim((string) ($param[$rowId . '_c18'] ?? 'Baik')) ?: 'Baik';
-        $retDate = trim((string) ($param[$rowId . '_c19'] ?? ''));
-        $retRemark = trim((string) ($param[$rowId . '_c20'] ?? ''));
+        $retCond = trim((string) ($param[$rowId . '_c19'] ?? 'Baik')) ?: 'Baik';
+        $retDate = trim((string) ($param[$rowId . '_c20'] ?? ''));
+        $retRemark = trim((string) ($param[$rowId . '_c21'] ?? ''));
 
         if ($retDate === '') {
             $retDate = date('Y-m-d');

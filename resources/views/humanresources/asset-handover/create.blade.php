@@ -34,12 +34,18 @@
                         <label class="form-label small fw-semibold">Lead Pemberi (Approval Stage 1) <span class="text-danger">*</span></label>
                         <input type="text" id="Lead_Name" class="form-control form-control-sm" value="{{ $defaultLeadName ?? '' }}" placeholder="Ketik nama Lead pemberi aset..." required />
                         <input type="hidden" id="Lead_NIK" value="{{ $defaultLeadNik ?? '' }}" />
+                        <div id="Lead_Info" class="mt-1 small">
+                            @if(!empty($defaultLeadNik))
+                                <span class="badge bg-info text-white">NIK: {{ $defaultLeadNik }}</span>
+                            @endif
+                        </div>
                         <div class="form-text">Default: pembuat form (Stage 1 otomatis dilewati bila sama dengan pembuat; bisa diganti dari data employment).</div>
                     </div>
                     <div class="col-md-4">
                         <label class="form-label small fw-semibold">PIC to Receive (Approval Stage 2) <span class="text-danger">*</span></label>
                         <input type="text" id="PIC_Name" class="form-control form-control-sm" value="" placeholder="Ketik nama penerima barang..." required />
                         <input type="hidden" id="PIC_NIK" value="" />
+                        <div id="PIC_Info" class="mt-1 small"></div>
                         <div class="form-text">Pilih dari dropdown autocomplete penerima barang (Approver Tahap 2).</div>
                     </div>
                     <div class="col-md-4">
@@ -91,11 +97,22 @@
     </div>
 </div>
 
-<script src="{{ asset('jquery.coolautosuggest.js') }}"></script>
+<script src="{{ asset('jquery.coolautosuggest.js') }}?v={{ filemtime(public_path('jquery.coolautosuggest.js')) }}"></script>
 <script src="{{ asset('jquery.coolfieldset.js') }}"></script>
 <script>
+    function renderHandoverEmpInfo($target, result) {
+        if (!result || !result.id) {
+            $target.empty();
+            return;
+        }
+        var parts = ['NIK: ' + result.id];
+        if (result.department || result.thumbnail) parts.push(result.department || result.thumbnail);
+        if (result.position) parts.push(result.position);
+        $target.html($('<span class="badge bg-info text-white"></span>').text(parts.join(' • ')));
+    }
+
     $("#Lead_Name").coolautosuggest({
-        url: "hrd-asset-handover-search-employee?chars=",
+        url: "{{ url('hrd-asset-handover-search-employee') }}?chars=",
         showThumbnail: false,
         showDescription: true,
         idField: $("#Lead_NIK"),
@@ -105,14 +122,16 @@
             if (result != null) {
                 $("#Lead_Name").val(result.data);
                 $("#Lead_NIK").val(result.id);
+                renderHandoverEmpInfo($("#Lead_Info"), result);
             }
         }
     }).on('input', function() {
         $("#Lead_NIK").val('');
+        $("#Lead_Info").empty();
     });
 
     $("#PIC_Name").coolautosuggest({
-        url: "hrd-asset-handover-search-employee?chars=",
+        url: "{{ url('hrd-asset-handover-search-employee') }}?chars=",
         showThumbnail: false,
         showDescription: true,
         idField: $("#PIC_NIK"),
@@ -122,12 +141,14 @@
             if (result != null) {
                 $("#PIC_Name").val(result.data);
                 $("#PIC_NIK").val(result.id);
-                $("#PIC_Department").val(result.thumbnail || '');
+                $("#PIC_Department").val(result.department || result.thumbnail || '');
                 $("#PIC_Phone").val(result.phone || '');
+                renderHandoverEmpInfo($("#PIC_Info"), result);
             }
         }
     }).on('input', function() {
         $("#PIC_NIK").val('');
+        $("#PIC_Info").empty();
     });
 
     var WinPR;
@@ -150,9 +171,10 @@
         WPR.allowMove();
         WPR.attachEvent("onClose", function() {
             if (window.__ahPendingNewRowId && AssetHandoverDetail.getRowById(window.__ahPendingNewRowId)) {
-                var code = String(AssetHandoverDetail.cells(window.__ahPendingNewRowId, 2).getValue() || '').trim();
-                var desc = String(AssetHandoverDetail.cells(window.__ahPendingNewRowId, 3).getValue() || '').trim();
-                if (code === '' && desc === '') {
+                var assetNo = String(AssetHandoverDetail.cells(window.__ahPendingNewRowId, 2).getValue() || '').trim();
+                var code = String(AssetHandoverDetail.cells(window.__ahPendingNewRowId, 3).getValue() || '').trim();
+                var desc = String(AssetHandoverDetail.cells(window.__ahPendingNewRowId, 4).getValue() || '').trim();
+                if (assetNo === '' && code === '' && desc === '') {
                     AssetHandoverDetail.deleteRow(window.__ahPendingNewRowId);
                 }
             }
@@ -179,20 +201,20 @@
 
     AssetHandoverDetail = new dhtmlXGridObject('gridAssetHandoverDetail');
     AssetHandoverDetail.setImagePath("dhtmlx/imgs/");
-    AssetHandoverDetail.setHeader("No,Purchase Type,Product Code,Product Desc,Qty,Product Brand, Product Type,Specification,Condition,Measurement,Note,Category,SubCat,Price@unit, Total Price,Received Date,Status,Asset No");
-    AssetHandoverDetail.setInitWidths("50,100,100,140,80,120,120,150,110,90,140,100,100,0,0,100,0,130");
-    AssetHandoverDetail.setColTypes("ro,ed,ed,ed,edn,ed,ed,ed,ed,ed,ed,ed,ed,edn,edn,dhxCalendar,ro,ed");
-    AssetHandoverDetail.setColAlign("center,left,center,left,right,left,center,left,left,center,center,center,center,right,right,center,center,center");
-    AssetHandoverDetail.setColSorting("int,str,str,str,str,str,str,str,str,str,str,str,str,int,int,str,str,str");
+    AssetHandoverDetail.setHeader("No,Purchase Type,Asset No,Product Code,Product Desc,Qty,Product Brand,Product Type,Specification,Condition,Measurement,Note,Category,SubCat,Price@unit,Total Price,Received Date,Status");
+    AssetHandoverDetail.setInitWidths("50,100,135,105,150,80,120,120,150,110,90,140,100,100,0,0,100,0");
+    AssetHandoverDetail.setColTypes("ro,ed,ed,ed,ed,edn,ed,ed,ed,ed,ed,ed,ed,ed,edn,edn,dhxCalendar,ro");
+    AssetHandoverDetail.setColAlign("center,left,center,center,left,right,left,center,left,left,center,center,center,center,right,right,center,center");
+    AssetHandoverDetail.setColSorting("int,str,str,str,str,str,str,str,str,str,str,str,str,str,int,int,str,str");
     AssetHandoverDetail.setEditable(true);
-    AssetHandoverDetail.setNumberFormat("0,000.00", 4, ".", ",");
-    AssetHandoverDetail.setNumberFormat("0,000.00", 13, ".", ",");
+    AssetHandoverDetail.setNumberFormat("0,000.00", 5, ".", ",");
     AssetHandoverDetail.setNumberFormat("0,000.00", 14, ".", ",");
+    AssetHandoverDetail.setNumberFormat("0,000.00", 15, ".", ",");
     AssetHandoverDetail.setDateFormat("%Y-%m-%d");
     AssetHandoverDetail.enableKeyboardSupport(true);
-    AssetHandoverDetail.setColumnHidden(13, true);
     AssetHandoverDetail.setColumnHidden(14, true);
-    AssetHandoverDetail.setColumnHidden(16, true);
+    AssetHandoverDetail.setColumnHidden(15, true);
+    AssetHandoverDetail.setColumnHidden(17, true);
     AssetHandoverDetail.setSkin("dhx_skyblue");
     AssetHandoverDetail.attachEvent("onRowDblClicked", loadPrProduct);
     AssetHandoverDetail.enableMultiline(true);
@@ -243,20 +265,20 @@
 
     AssetHandoverDetail.attachEvent("onEditCell", function(stage, rId, cInd, nValue, oValue) {
         if (stage == 2) {
-            if (cInd == 4 || cInd == 13) {
-                var rawQty = String(AssetHandoverDetail.cells(rId, 4).getValue() || '').trim();
-                var rawPrice = String(AssetHandoverDetail.cells(rId, 13).getValue() || '').trim();
+            if (cInd == 5 || cInd == 14) {
+                var rawQty = String(AssetHandoverDetail.cells(rId, 5).getValue() || '').trim();
+                var rawPrice = String(AssetHandoverDetail.cells(rId, 14).getValue() || '').trim();
                 if (rawQty === '') {
-                    AssetHandoverDetail.cells(rId, 14).setValue(0);
+                    AssetHandoverDetail.cells(rId, 15).setValue(0);
                     return true;
                 }
                 var qty = Number(rawQty);
                 var price = rawPrice === '' ? 0 : Number(rawPrice);
                 if (isNaN(qty) || isNaN(price)) {
-                    AssetHandoverDetail.cells(rId, 14).setValue(0);
+                    AssetHandoverDetail.cells(rId, 15).setValue(0);
                     return true;
                 }
-                AssetHandoverDetail.cells(rId, 14).setValue(qty * price);
+                AssetHandoverDetail.cells(rId, 15).setValue(qty * price);
             }
         }
         return true;
@@ -276,7 +298,7 @@
     });
 
     function loadPrProduct(rId, cInd, event) {
-        if (cInd == 2 || cInd == 3) {
+        if (cInd == 2 || cInd == 3 || cInd == 4) {
             window.__ahPendingNewRowId = null;
             loadPR_Product('Product Lists', 'hrd-asset-handover-product', 1024, 450);
         }
@@ -369,13 +391,14 @@
         var invalidRowMsg = null;
         AssetHandoverDetail.forEachRow(function(rId) {
             if (invalidRowMsg) return;
-            var code = String(AssetHandoverDetail.cells(rId, 2).getValue() || '').trim();
-            var desc = String(AssetHandoverDetail.cells(rId, 3).getValue() || '').trim();
-            var qty = Number(AssetHandoverDetail.cells(rId, 4).getValue());
-            if (code === '' && desc === '') {
+            var assetNo = String(AssetHandoverDetail.cells(rId, 2).getValue() || '').trim();
+            var code = String(AssetHandoverDetail.cells(rId, 3).getValue() || '').trim();
+            var desc = String(AssetHandoverDetail.cells(rId, 4).getValue() || '').trim();
+            var qty = Number(AssetHandoverDetail.cells(rId, 5).getValue());
+            if (assetNo === '' && code === '' && desc === '') {
                 invalidRowMsg = 'Terdapat baris item yang masih kosong. Silakan pilih produk atau hapus baris kosong.';
             } else if (isNaN(qty) || qty <= 0) {
-                invalidRowMsg = 'Qty untuk item "' + (desc || code) + '" harus lebih besar dari 0.';
+                invalidRowMsg = 'Qty untuk item "' + (desc || assetNo || code) + '" harus lebih besar dari 0.';
             }
         });
         if (invalidRowMsg) {

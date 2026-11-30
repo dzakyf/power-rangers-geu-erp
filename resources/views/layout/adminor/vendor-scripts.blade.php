@@ -10,7 +10,7 @@
 <script src="{{ asset('jquery.ajaxloader.1.5.1.js') }}"></script>
 <script src="{{ asset('jquery.confirm.js') }}"></script>
 <script src="{{ asset('jquery-confirm.js') }}"></script>
-<script src="{{ asset('jquery.coolautosuggest.js') }}"></script>
+<script src="{{ asset('jquery.coolautosuggest.js') }}?v={{ filemtime(public_path('jquery.coolautosuggest.js')) }}"></script>
 <script src="{{ asset('jquery.coolfieldset.js') }}"></script>
 <script src="{{ asset('highcharts/highcharts.js') }}"></script>
 <script src="{{ asset('highcharts/modules/exporting.js') }}"></script>
