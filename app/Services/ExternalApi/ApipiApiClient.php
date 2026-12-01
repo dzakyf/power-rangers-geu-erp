@@ -134,6 +134,44 @@ class ApipiApiClient
         return $this->get('/api-tms/surat-jalan/detail/' . $detailId . '/photos');
     }
 
+    /**
+     * Page-paginated instock header list.
+     */
+    public function allInstock(int $limit = 50, ?string $dateFrom = null, ?string $dateTo = null): array
+    {
+        $q = ['page' => 1, 'limit' => $limit];
+        if ($dateFrom !== null && $dateFrom !== '') {
+            $q['date_from'] = $dateFrom;
+        }
+        if ($dateTo !== null && $dateTo !== '') {
+            $q['date_to'] = $dateTo;
+        }
+
+        return $this->get('/api-tms/instock', $q);
+    }
+
+    public function instockDetail($id): array
+    {
+        return $this->get('/api-tms/instock/' . $id);
+    }
+
+    /**
+     * Cached instock detail for supplier declaration aggregation.
+     */
+    public function cachedInstockDetail($id): array
+    {
+        $key = 'apipi.instock.detail.' . $id;
+        $cached = Cache::get($key);
+        if (is_array($cached)) {
+            return $cached;
+        }
+
+        $detail = $this->instockDetail($id);
+        Cache::put($key, $detail, now()->addMinutes(15));
+
+        return $detail;
+    }
+
     /** Page-paginated movement list. */
     public function movements(int $page = 1, int $limit = 100): array
     {

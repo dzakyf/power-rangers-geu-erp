@@ -66,6 +66,7 @@ use App\Http\Controllers\CNS\IsccAuditCalendarController;
 use App\Http\Controllers\CNS\IsccDocumentChecklistController;
 use App\Http\Controllers\CNS\SupplierSustainabilityRegistryController;
 use App\Http\Controllers\CNS\GeolocationSupplierMappingController;
+use App\Http\Controllers\CNS\SupplierDeclarationTrackingController;
 use App\Http\Controllers\Finance\ExportInvoicingController;
 use App\Http\Controllers\HCGA\MasterApprovalController as HCGAMasterApprovalController;
 use App\Http\Controllers\HCGA\MasterWorkCalendarController as HCGAMasterWorkCalendarController;
@@ -6188,6 +6189,16 @@ Route::post('/po-send-email', [ProcurementController::class, 'sendPOEmail'])->na
     Route::group(['middleware' => 'can:cns.geolocation_supplier_mapping.view'], function () use ($isccSupplierGeoPref) {
         Route::get("$isccSupplierGeoPref", [GeolocationSupplierMappingController::class, 'index'])->name($isccSupplierGeoPref . '.index');
         Route::get("xml-$isccSupplierGeoPref", [GeolocationSupplierMappingController::class, 'indexXml'])->name($isccSupplierGeoPref . '.xml');
+    });
+
+    // ISCC Sustainability > Sustainability > Supplier Declaration Tracking
+    $isccDeclarationTrackingPref = "cns-iscc-supplier-declaration-tracking";
+    Route::group(['middleware' => 'can:cns.supplier_declaration_tracking.view'], function () use ($isccDeclarationTrackingPref) {
+        Route::get("$isccDeclarationTrackingPref", [SupplierDeclarationTrackingController::class, 'index'])->name($isccDeclarationTrackingPref . '.index');
+        Route::get("xml-$isccDeclarationTrackingPref", [SupplierDeclarationTrackingController::class, 'indexXml'])->name($isccDeclarationTrackingPref . '.xml');
+        Route::get("$isccDeclarationTrackingPref/by-supplier", [SupplierDeclarationTrackingController::class, 'bySupplier'])->name($isccDeclarationTrackingPref . '.by-supplier');
+        Route::get("$isccDeclarationTrackingPref/{id}/download", [SupplierDeclarationTrackingController::class, 'download'])->name($isccDeclarationTrackingPref . '.download');
+        Route::get("$isccDeclarationTrackingPref/{id}", [SupplierDeclarationTrackingController::class, 'show'])->name($isccDeclarationTrackingPref . '.show');
     });
 
     $hcPref = "hrd";
