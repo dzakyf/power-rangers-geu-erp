@@ -7,6 +7,7 @@ use App\Http\Controllers\Controller;
 use App\PackingList;
 use App\ShippingInstruction;
 use App\Services\CNS\ShippingInstructionPdfService;
+use App\Services\NotificationService;
 use App\Support\DhtmlxGridPagination;
 use App\User;
 use App\VesselSchedule;
@@ -14,6 +15,7 @@ use App\VesselScheduleDtl;
 use App\VesselScheduleLog;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 
 class FinalShippingInstructionController extends Controller
 {
@@ -142,10 +144,15 @@ class FinalShippingInstructionController extends Controller
     public function newFinalShippingInstruction()
     {
         $vss = VesselSchedule::get();
-        $sis = ShippingInstruction::where('Status', "APPROVED")->get();
+        $sis = ShippingInstruction::where('Status', "APPROVED")
+            ->where(function ($q) {
+                $q->whereNull('Final_SI_No')->orWhere('Final_SI_No', '');
+            })
+            ->get();
         $masProducts = DB::table('master_product_cns')->get();
         $companies = DB::table('supplier')->where("Location", auth()->user()->Location)->get();
-        return view('cns.export.fsi-new', compact('vss', 'sis', 'companies', 'masProducts'));
+        $approvers = function_exists('cns_eligible_approvers') ? cns_eligible_approvers() : collect();
+        return view('cns.export.fsi-new', compact('vss', 'sis', 'companies', 'masProducts', 'approvers'));
     }
 
     public function newFinalShipmentInstructionSubmit(Request $request)
@@ -155,7 +162,14 @@ class FinalShippingInstructionController extends Controller
 
     public function newFinalShippingInstructionSubmit(Request $request)
     {
-        $error = DB::transaction(function () use ($request) {
+        $approvedBy = $request->filled('approved_by') ? (int) $request->input('approved_by') : null;
+        if ($approvedBy !== null && !User::where('id', $approvedBy)->exists()) {
+            echo "<script>alert('User approver tidak ditemukan.')</script>";
+            return;
+        }
+
+        $createdFsiNo = null;
+        $error = DB::transaction(function () use ($request, $approvedBy, &$createdFsiNo) {
             $si = ShippingInstruction::where("SI_No", $request->SI_No)->lockForUpdate()->first();
             if (!$si || $si->Status !== 'APPROVED') {
                 return 'Shipping Instructions harus berstatus APPROVED sebelum dibuatkan Final SI.';
@@ -165,6 +179,7 @@ class FinalShippingInstructionController extends Controller
             }
 
             $SINo = ShippingInstruction::generateNextFinalSiNo($request->SI_Date);
+            $createdFsiNo = $SINo;
             $fsiUpdate = [
                 'Final_SI_No' => $SINo,
                 'Final_SI_Date' => $request->SI_Date ?: date('Y-m-d'),
@@ -172,6 +187,9 @@ class FinalShippingInstructionController extends Controller
                 'Updated_Date' => now(),
                 'Updated_By' => auth()->user()->username
             ];
+            if ($approvedBy !== null) {
+                $fsiUpdate['approved_by'] = $approvedBy;
+            }
             if ($request->has('Remarks')) {
                 $fsiUpdate['Remarks'] = $request->input('Remarks');
             }
@@ -183,6 +201,26 @@ class FinalShippingInstructionController extends Controller
         if ($error !== null) {
             echo "<script>alert(" . json_encode($error) . ")</script>";
             return;
+        }
+
+        if ($approvedBy !== null && $createdFsiNo !== null) {
+            $user = auth()->user();
+            try {
+                app(NotificationService::class)->notifyPendingApproval(
+                    'Final Shipping Instructions',
+                    (string) $createdFsiNo,
+                    $approvedBy,
+                    $user ? (int) $user->id : null,
+                    $user ? (string) ($user->Name ?: $user->username) : 'System',
+                    url('cns-export-final-shipping-instruction')
+                );
+            } catch (\Throwable $e) {
+                Log::warning('Failed to send Final Shipping Instructions pending-approval notification', [
+                    'doc_no' => $createdFsiNo,
+                    'approver_id' => $approvedBy,
+                    'error' => $e->getMessage(),
+                ]);
+            }
         }
 
         echo "<script>alert('Done Generate to Final SI')</script>";
@@ -456,13 +494,15 @@ class FinalShippingInstructionController extends Controller
             ], 422);
         }
 
-        $ci = PackingList::where('Final_SI_No', $task)
-            ->whereIn('Status', ['CREATED', 'APPROVED'])
-            ->first();
-        if ($ci) {
+        $existingPl = PackingList::where('Final_SI_No', $task)
+            ->get()
+            ->first(function ($item) {
+                return !in_array(strtoupper(trim((string) ($item->Status ?? ''))), ['CANCEL', 'CANCELED', 'CANCELLED'], true);
+            });
+        if ($existingPl) {
             return response()->json([
                 'status' => 'error',
-                'message' => "Packing List ({$ci->Packing_List_No}) sudah pernah dibuat untuk Final Shipping Instructions ini."
+                'message' => "Packing List ({$existingPl->Packing_List_No}) sudah ada untuk Final Shipping Instructions ini (status: " . ($existingPl->Status ?: '-') . "). Silakan revisi dokumen tersebut."
             ], 422);
         }
 

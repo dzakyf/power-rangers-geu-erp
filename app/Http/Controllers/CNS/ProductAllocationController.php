@@ -3,12 +3,14 @@
 namespace App\Http\Controllers\CNS;
 
 use App\BuyerContract;
+use App\CnsMonthlyVolumeAllocation;
 use App\CnsProductAllocation;
 use App\Http\Controllers\Controller;
 use App\Support\DhtmlxGridPagination;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
+use Illuminate\Validation\ValidationException;
 
 class ProductAllocationController extends Controller
 {
@@ -51,8 +53,18 @@ class ProductAllocationController extends Controller
             $badges = '';
             foreach ($row['allocations'] as $alloc) {
                 $jsonAttr = htmlspecialchars(json_encode($alloc), ENT_QUOTES, 'UTF-8');
+                $metaParts = [];
+                if (!empty($alloc['booking_no'])) {
+                    $metaParts[] = 'BC: ' . htmlspecialchars($alloc['booking_no']);
+                }
+                if (!empty($alloc['stuffing_week']) || !empty($alloc['stuffing_month'])) {
+                    $wk = !empty($alloc['stuffing_week']) ? 'W' . (int) $alloc['stuffing_week'] : '';
+                    $mo = !empty($alloc['stuffing_month']) ? htmlspecialchars($alloc['stuffing_month']) : '';
+                    $metaParts[] = trim('Stuffing ' . $wk . ' ' . $mo);
+                }
+                $metaText = !empty($metaParts) ? ' [' . implode(' | ', $metaParts) . ']' : '';
                 $badges .= '<span class="alloc-badge">'
-                    . '<span><strong>' . htmlspecialchars($alloc['product_name']) . '</strong> (' . htmlspecialchars($alloc['period_month']) . '): ' . number_format($alloc['planned_mt'], 2) . ' MT</span>'
+                    . '<span><strong>' . htmlspecialchars($alloc['product_name']) . '</strong> (' . htmlspecialchars($alloc['period_month']) . ')' . $metaText . ': ' . number_format($alloc['planned_mt'], 2) . ' MT</span>'
                     . '<button type="button" class="text-primary btn-edit-alloc" data-alloc="' . $jsonAttr . '" title="Edit">&#9998;</button>'
                     . '<button type="button" class="text-danger btn-delete-alloc" data-id="' . (int) $alloc['id'] . '" title="Hapus">&times;</button>'
                     . '</span>';
@@ -113,6 +125,7 @@ class ProductAllocationController extends Controller
     public function store(Request $request)
     {
         $validated = $this->validateAllocation($request);
+        $this->enforceCapacityLimits($validated);
         $user = $this->currentUserName();
 
         $allocation = CnsProductAllocation::create(array_merge($validated, [
@@ -130,6 +143,7 @@ class ProductAllocationController extends Controller
     {
         $allocation = CnsProductAllocation::findOrFail($id);
         $validated = $this->validateAllocation($request);
+        $this->enforceCapacityLimits($validated, (int) $allocation->id);
 
         $allocation->update(array_merge($validated, [
             'updated_by' => $this->currentUserName(),
@@ -138,6 +152,53 @@ class ProductAllocationController extends Controller
         return response()->json([
             'message' => 'Product allocation & volume plan berhasil diperbarui.',
             'data'    => $allocation->fresh(),
+        ]);
+    }
+
+    public function saveMonthlyQuota(Request $request)
+    {
+        $validated = $request->validate([
+            'period_month'    => ['required', 'string', 'regex:/^\d{4}-(0[1-9]|1[0-2])$/'],
+            'total_volume_mt' => 'required|numeric|min:0',
+            'notes'           => 'nullable|string|max:255',
+        ], [
+            'period_month.regex' => 'Periode harus berformat YYYY-MM (contoh: 2026-11).',
+        ]);
+
+        if (Schema::hasTable('cns_product_allocations')) {
+            $allocatedMt = (float) DB::table('cns_product_allocations')
+                ->where('period_month', $validated['period_month'])
+                ->sum('planned_mt');
+
+            if ((float) $validated['total_volume_mt'] + 0.0001 < $allocatedMt) {
+                throw ValidationException::withMessages([
+                    'total_volume_mt' => 'Total kuota bulanan tidak boleh kurang dari volume yang sudah dialokasikan (' . number_format($allocatedMt, 2) . ' MT).',
+                ]);
+            }
+        }
+
+        $user = $this->currentUserName();
+        $quota = CnsMonthlyVolumeAllocation::where('period_month', $validated['period_month'])->first();
+
+        if ($quota) {
+            $quota->update([
+                'total_volume_mt' => $validated['total_volume_mt'],
+                'notes'           => $validated['notes'] ?? null,
+                'updated_by'      => $user,
+            ]);
+        } else {
+            $quota = CnsMonthlyVolumeAllocation::create([
+                'period_month'    => $validated['period_month'],
+                'total_volume_mt' => $validated['total_volume_mt'],
+                'notes'           => $validated['notes'] ?? null,
+                'created_by'      => $user,
+                'updated_by'      => $user,
+            ]);
+        }
+
+        return response()->json([
+            'message' => 'Alokasi volume bulanan berhasil disimpan.',
+            'data'    => $quota->fresh(),
         ]);
     }
 
@@ -248,7 +309,7 @@ class ProductAllocationController extends Controller
         return [
             'status'  => (string) $request->input('status', 'all'),
             'buyer'   => (string) $request->input('buyer', 'all'),
-            'period'  => (string) $request->input('period', ''),
+            'period'  => $request->has('period') ? (string) $request->input('period', '') : date('Y-m'),
             'product' => (string) $request->input('product', 'all'),
         ];
     }
@@ -256,15 +317,87 @@ class ProductAllocationController extends Controller
     private function validateAllocation(Request $request): array
     {
         return $request->validate([
-            'contract_id'        => 'required|integer|exists:cns_buyer_contracts,ID',
-            'product_name'       => 'required|string|max:100',
-            'period_month'       => ['required', 'string', 'regex:/^\d{4}-\d{2}$/'],
-            'planned_mt'         => 'required|numeric|min:0',
-            'planned_containers' => 'nullable|integer|min:0',
-            'notes'              => 'nullable|string|max:255',
+            'contract_id'         => 'required|integer|exists:cns_buyer_contracts,ID',
+            'booking_id'          => 'required|integer|exists:cns_buyer_contract_bookings,ID',
+            'product_name'        => 'required|string|max:100',
+            'period_month'        => ['required', 'string', 'regex:/^\d{4}-(0[1-9]|1[0-2])$/'],
+            'stuffing_month'      => ['required', 'string', 'regex:/^\d{4}-(0[1-9]|1[0-2])$/'],
+            'stuffing_week'       => 'required|integer|min:1|max:5',
+            'stuffing_start_date' => 'nullable|date',
+            'stuffing_end_date'   => 'nullable|date|after_or_equal:stuffing_start_date',
+            'planned_mt'          => 'required|numeric|min:0',
+            'planned_containers'  => 'nullable|integer|min:0',
+            'notes'               => 'nullable|string|max:255',
         ], [
-            'period_month.regex' => 'Periode harus berformat YYYY-MM (contoh: 2026-11).',
+            'booking_id.required'     => 'Booking Confirmation (BC) wajib dipilih.',
+            'period_month.regex'      => 'Periode harus berformat YYYY-MM (contoh: 2026-11).',
+            'stuffing_month.required' => 'Bulan stuffing wajib diisi.',
+            'stuffing_month.regex'    => 'Bulan stuffing harus berformat YYYY-MM (contoh: 2026-11).',
+            'stuffing_week.required'  => 'Minggu stuffing wajib dipilih.',
         ]);
+    }
+
+    private function enforceCapacityLimits(array $validated, ?int $ignoreAllocationId = null): void
+    {
+        $plannedMt = (float) $validated['planned_mt'];
+        $contractId = (int) $validated['contract_id'];
+        $periodMonth = (string) $validated['period_month'];
+
+        if (!empty($validated['booking_id']) && Schema::hasTable('cns_buyer_contract_bookings')) {
+            $belongsToContract = DB::table('cns_buyer_contract_bookings')
+                ->where('ID', (int) $validated['booking_id'])
+                ->where('Contract_ID', $contractId)
+                ->exists();
+            if (!$belongsToContract) {
+                throw ValidationException::withMessages([
+                    'booking_id' => 'Booking Confirmation tidak sesuai dengan kontrak yang dipilih.',
+                ]);
+            }
+        }
+
+        if (Schema::hasTable('cns_monthly_volume_allocations')) {
+            $quota = DB::table('cns_monthly_volume_allocations')
+                ->where('period_month', $periodMonth)
+                ->first();
+
+            if (!$quota) {
+                throw ValidationException::withMessages([
+                    'period_month' => "Kuota volume bulanan untuk periode {$periodMonth} belum ditetapkan.",
+                ]);
+            }
+
+            $allocatedMonthMt = (float) DB::table('cns_product_allocations')
+                ->where('period_month', $periodMonth)
+                ->when($ignoreAllocationId !== null, function ($q) use ($ignoreAllocationId) {
+                    $q->where('id', '!=', $ignoreAllocationId);
+                })
+                ->sum('planned_mt');
+
+            if ($allocatedMonthMt + $plannedMt > (float) $quota->total_volume_mt + 0.0001) {
+                $remaining = max(0.0, (float) $quota->total_volume_mt - $allocatedMonthMt);
+                throw ValidationException::withMessages([
+                    'planned_mt' => 'Volume melebihi sisa kuota bulanan ' . $periodMonth . ' (sisa: ' . number_format($remaining, 2) . ' MT).',
+                ]);
+            }
+        }
+
+        $contract = DB::table('cns_buyer_contracts')->where('ID', $contractId)->first();
+        if ($contract) {
+            $allocatedContractMt = (float) DB::table('cns_product_allocations')
+                ->where('contract_id', $contractId)
+                ->when($ignoreAllocationId !== null, function ($q) use ($ignoreAllocationId) {
+                    $q->where('id', '!=', $ignoreAllocationId);
+                })
+                ->sum('planned_mt');
+
+            $contractQty = (float) $contract->Quantity_MT;
+            if ($allocatedContractMt + $plannedMt > $contractQty + 0.0001) {
+                $remaining = max(0.0, $contractQty - $allocatedContractMt);
+                throw ValidationException::withMessages([
+                    'planned_mt' => 'Volume melebihi sisa kapasitas kontrak ' . $contract->Contract_No . ' (sisa: ' . number_format($remaining, 2) . ' MT).',
+                ]);
+            }
+        }
     }
 
     private function buildDashboardData(array $filters): array
@@ -273,32 +406,50 @@ class ProductAllocationController extends Controller
             ? DB::table('cns_buyer_contracts')->orderBy('ID', 'DESC')->get()
             : collect();
 
+        $bookingsById = [];
+        $bookingsByContract = [];
+        $bookingsCountByContract = [];
+        if (Schema::hasTable('cns_buyer_contract_bookings')) {
+            $bookingRows = DB::table('cns_buyer_contract_bookings')
+                ->orderBy('Contract_ID')
+                ->orderBy('ID')
+                ->get();
+            foreach ($bookingRows as $b) {
+                $bookingsById[$b->ID] = $b;
+                $bookingsByContract[$b->Contract_ID][] = [
+                    'id'         => (int) $b->ID,
+                    'label'      => (string) $b->Label,
+                    'booking_no' => (string) $b->Booking_No,
+                ];
+                $bookingsCountByContract[$b->Contract_ID] = ($bookingsCountByContract[$b->Contract_ID] ?? 0) + 1;
+            }
+        }
+
         $allocationsByContract = [];
+        $allocatedByMonth = [];
         $availableProducts = [];
         if (Schema::hasTable('cns_product_allocations')) {
             $allocRows = DB::table('cns_product_allocations')->orderBy('period_month', 'ASC')->get();
             foreach ($allocRows as $a) {
                 $availableProducts[$a->product_name] = $a->product_name;
+                $allocatedByMonth[$a->period_month] = ($allocatedByMonth[$a->period_month] ?? 0.0) + (float) $a->planned_mt;
+                $booking = !empty($a->booking_id) ? ($bookingsById[$a->booking_id] ?? null) : null;
                 $allocationsByContract[$a->contract_id][] = [
-                    'id'                 => (int) $a->id,
-                    'contract_id'        => (int) $a->contract_id,
-                    'product_name'       => $a->product_name,
-                    'period_month'       => $a->period_month,
-                    'planned_mt'         => (float) $a->planned_mt,
-                    'planned_containers' => (int) $a->planned_containers,
-                    'notes'              => (string) ($a->notes ?? ''),
+                    'id'                  => (int) $a->id,
+                    'contract_id'         => (int) $a->contract_id,
+                    'booking_id'          => $a->booking_id ? (int) $a->booking_id : null,
+                    'booking_label'       => $booking ? (string) $booking->Label : '',
+                    'booking_no'          => $booking ? (string) $booking->Booking_No : '',
+                    'product_name'        => $a->product_name,
+                    'period_month'        => $a->period_month,
+                    'stuffing_month'      => (string) ($a->stuffing_month ?? ''),
+                    'stuffing_week'       => $a->stuffing_week ? (int) $a->stuffing_week : null,
+                    'stuffing_start_date' => (string) ($a->stuffing_start_date ?? ''),
+                    'stuffing_end_date'   => (string) ($a->stuffing_end_date ?? ''),
+                    'planned_mt'          => (float) $a->planned_mt,
+                    'planned_containers'  => (int) $a->planned_containers,
+                    'notes'               => (string) ($a->notes ?? ''),
                 ];
-            }
-        }
-
-        $bookingsCountByContract = [];
-        if (Schema::hasTable('cns_buyer_contract_bookings')) {
-            $bookings = DB::table('cns_buyer_contract_bookings')
-                ->groupBy('Contract_ID')
-                ->select('Contract_ID', DB::raw('COUNT(*) as total'))
-                ->get();
-            foreach ($bookings as $b) {
-                $bookingsCountByContract[$b->Contract_ID] = (int) $b->total;
             }
         }
 
@@ -309,6 +460,7 @@ class ProductAllocationController extends Controller
 
         $shippedByContractId = [];
         $shippedByContractNo = [];
+        $shippedByMonth = [];
         $upcomingShipments = [];
         $today = date('Y-m-d');
 
@@ -331,6 +483,11 @@ class ProductAllocationController extends Controller
             $cno = trim((string) ($vs->Contract_No ?? ''));
 
             if ($isShipped) {
+                $shippedDate = !empty($vs->ATD) ? (string) $vs->ATD : (!empty($vs->ETD) ? (string) $vs->ETD : '');
+                if (strlen($shippedDate) >= 7) {
+                    $shippedMonth = substr($shippedDate, 0, 7);
+                    $shippedByMonth[$shippedMonth] = ($shippedByMonth[$shippedMonth] ?? 0.0) + $volumeMt;
+                }
                 if ($cid > 0) {
                     $shippedByContractId[$cid] = ($shippedByContractId[$cid] ?? 0.0) + $volumeMt;
                 } elseif ($cno !== '') {
@@ -446,15 +603,53 @@ class ProductAllocationController extends Controller
         $upcomingMt = array_sum(array_column($upcomingShipments, 'volume_mt'));
         $upcomingContainers = array_sum(array_column($upcomingShipments, 'containers'));
 
+        $activeMonth = $filters['period'] !== '' ? $filters['period'] : date('Y-m');
+
+        $buildQuotaEntry = function (string $periodMonth, float $totalMt, string $notes = '', ?int $id = null) use ($allocatedByMonth, $shippedByMonth): array {
+            $allocMt = (float) ($allocatedByMonth[$periodMonth] ?? 0.0);
+            $achievedMt = (float) ($shippedByMonth[$periodMonth] ?? 0.0);
+            $achievedPct = $totalMt > 0 ? round(($achievedMt / $totalMt) * 100.0, 1) : 0.0;
+
+            $entry = [
+                'period_month'    => $periodMonth,
+                'total_volume_mt' => round($totalMt, 3),
+                'allocated_mt'    => round($allocMt, 3),
+                'achieved_mt'     => round($achievedMt, 3),
+                'achieved_pct'    => $achievedPct,
+                'remaining_mt'    => round(max(0.0, $totalMt - $allocMt), 3),
+                'notes'           => $notes,
+            ];
+            if ($id !== null) {
+                $entry['id'] = $id;
+            }
+            return $entry;
+        };
+
+        $monthlyQuotas = [];
+        if (Schema::hasTable('cns_monthly_volume_allocations')) {
+            $quotaRows = DB::table('cns_monthly_volume_allocations')->orderBy('period_month', 'DESC')->get();
+            foreach ($quotaRows as $q) {
+                $monthlyQuotas[$q->period_month] = $buildQuotaEntry(
+                    (string) $q->period_month,
+                    (float) $q->total_volume_mt,
+                    (string) ($q->notes ?? ''),
+                    (int) $q->id
+                );
+            }
+        }
+
         return [
             'contracts'          => $contractRows,
             'upcoming_shipments' => $upcomingShipments,
-            'contract_options'   => $contractsRaw->map(function ($c) {
+            'monthly_quotas'     => array_values($monthlyQuotas),
+            'active_quota'       => $monthlyQuotas[$activeMonth] ?? $buildQuotaEntry($activeMonth, 0.0),
+            'contract_options'   => $contractsRaw->map(function ($c) use ($bookingsByContract) {
                 return [
                     'id'          => (int) $c->ID,
                     'contract_no' => $c->Contract_No,
                     'buyer_name'  => $c->Buyer_Name,
                     'quantity_mt' => (float) $c->Quantity_MT,
+                    'bookings'    => $bookingsByContract[$c->ID] ?? [],
                 ];
             })->values()->all(),
             'filter_options'     => [

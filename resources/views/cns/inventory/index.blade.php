@@ -1,6 +1,29 @@
 @extends('layout.mainlayout-cns')
 
 @section('content-wrapper')
+@php
+    $qcService = app(\App\Services\CNS\QcParameterService::class);
+    $qcParameters = $qcParameters ?? $qcService->getActiveParameters();
+    $allQcParameters = $allQcParameters ?? $qcService->getAllParameters();
+    $qcGridLabels = $qcParameters->map(function ($param) use ($qcService) {
+        return $qcService->getGridShortName((string) $param->code, (string) $param->name);
+    })->values()->all();
+    $defaultQcWidths = [
+        'FFA_As_Palmitic' => '85',
+        'FFA_As_Oleic'    => '85',
+        'Moisture'        => '75',
+        'Impurities'      => '80',
+        'Unsaponifiables' => '100',
+        'Sulphur'         => '75',
+        'IV'              => '75',
+        'Total_Chlorides' => '75',
+        'Phosphorus'      => '80',
+        'Total_Metals'    => '80',
+    ];
+    $qcGridWidths = $qcParameters->map(function ($param) use ($defaultQcWidths) {
+        return $defaultQcWidths[(string) $param->code] ?? '90';
+    })->values()->all();
+@endphp
 @csrf
 @include('cns.partials.page-header', [
     'title' => 'Inbound Movement',
@@ -222,8 +245,8 @@
                 <div class="cns-grid-wrapper">
                     <div id="ProjectionGrid" class="cns-grid" style="width:100%;height:450px; background-color:white;overflow:hidden"></div>
                 </div>
-                @include('cns.inventory.create')
-                @include('cns.inventory.edit')
+                @include('cns.inventory.create', ['qcParameters' => $qcParameters, 'movementQcTolerances' => $movementQcTolerances ?? []])
+                @include('cns.inventory.edit', ['allQcParameters' => $allQcParameters, 'movementQcTolerances' => $movementQcTolerances ?? []])
             </div>
 
             <!-- TAB 2: UPCOMING INBOUND -->
@@ -438,11 +461,28 @@
         applyFilters();
     }
 
+    function getSelectedInboundApprovalStatus(rowId) {
+        if (!rowId) return '';
+        var attr = ProjectionGrid.getRowAttribute(rowId, 'Approval_Status');
+        if (attr) return String(attr).trim().toUpperCase();
+        var raw = ProjectionGrid.cells(rowId, 15).getValue() || '';
+        return String(raw).replace(/<[^>]*>/g, '').trim().toUpperCase();
+    }
+
     function approveSelectedInbound() {
         var rowId = ProjectionGrid.getSelectedRowId();
         var targetId = rowId ? (ProjectionGrid.getRowAttribute(rowId, 'ID') || rowId) : inventoryId;
         if (!targetId || String(targetId) === 'row_opening') {
             swal('Perhatian', 'Pilih data transaksi terlebih dahulu', 'warning');
+            return;
+        }
+        var currentStatus = getSelectedInboundApprovalStatus(rowId);
+        if (currentStatus === 'APPROVED') {
+            swal('Perhatian', 'Data yang sudah APPROVED tidak dapat di-approve lagi', 'warning');
+            return;
+        }
+        if (currentStatus === 'REJECTED') {
+            swal('Perhatian', 'Data yang sudah REJECTED tidak dapat di-approve lagi', 'warning');
             return;
         }
         swal({
@@ -487,39 +527,61 @@
             swal('Perhatian', 'Pilih data transaksi terlebih dahulu', 'warning');
             return;
         }
-        var reason = prompt('Masukkan alasan penolakan (wajib diisi):');
-        if (reason === null) {
+        var currentStatus = getSelectedInboundApprovalStatus(rowId);
+        if (currentStatus === 'APPROVED') {
+            swal('Perhatian', 'Data yang sudah APPROVED tidak dapat di-reject lagi', 'warning');
             return;
         }
-        reason = $.trim(reason);
-        if (!reason) {
-            swal('Perhatian', 'Alasan penolakan wajib diisi', 'warning');
+        if (currentStatus === 'REJECTED') {
+            swal('Perhatian', 'Data yang sudah REJECTED tidak dapat di-reject lagi', 'warning');
             return;
         }
-        $.ajax({
-            url: 'cns-inventory-tracking-reject',
-            type: 'POST',
-            data: {
-                _token: $('meta[name="csrf-token"]').attr('content'),
-                id: targetId,
-                reason: reason
-            },
-            success: function(res) {
-                if (res && res.success) {
-                    swal('Berhasil!', res.message || 'Inbound movement ditolak', 'success').then(function () {
-                        applyFilters();
-                        if (typeof loadTankMonitoringCards === 'function') {
-                            loadTankMonitoringCards();
-                        }
-                    });
-                } else {
-                    swal('Error', (res && res.message) ? res.message : 'Gagal reject data', 'error');
+        swal({
+            title: 'Tolak Inbound Movement',
+            text: 'Masukkan alasan penolakan (wajib diisi):',
+            content: {
+                element: 'input',
+                attributes: {
+                    placeholder: 'Alasan penolakan...',
+                    type: 'text'
                 }
             },
-            error: function(xhr) {
-                var msg = (xhr.responseJSON && xhr.responseJSON.message) ? xhr.responseJSON.message : 'Gagal reject data';
-                swal('Error', msg, 'error');
+            buttons: ['Batal', 'Reject'],
+            dangerMode: true
+        }).then(function (reason) {
+            if (reason === null) {
+                return;
             }
+            reason = $.trim(reason);
+            if (!reason) {
+                swal('Perhatian', 'Alasan penolakan wajib diisi', 'warning');
+                return;
+            }
+            $.ajax({
+                url: 'cns-inventory-tracking-reject',
+                type: 'POST',
+                data: {
+                    _token: $('meta[name="csrf-token"]').attr('content'),
+                    id: targetId,
+                    reason: reason
+                },
+                success: function(res) {
+                    if (res && res.success) {
+                        swal('Berhasil!', res.message || 'Inbound movement ditolak', 'success').then(function () {
+                            applyFilters();
+                            if (typeof loadTankMonitoringCards === 'function') {
+                                loadTankMonitoringCards();
+                            }
+                        });
+                    } else {
+                        swal('Error', (res && res.message) ? res.message : 'Gagal reject data', 'error');
+                    }
+                },
+                error: function(xhr) {
+                    var msg = (xhr.responseJSON && xhr.responseJSON.message) ? xhr.responseJSON.message : 'Gagal reject data';
+                    swal('Error', msg, 'error');
+                }
+            });
         });
     }
 
@@ -596,21 +658,26 @@
     function initProjectionGrid() {
         $('#ProjectionSection').show()
 
+        let qcParamLabels = @json($qcGridLabels);
+        let qcParamWidths = @json($qcGridWidths);
+
         let tHeader = [
             'No', 'Bulan', 'Tanggal',
             'Asal Warehouse', 'Nama Tangki', 'Reference No', 'Fleet', 'No. Polisi', 'Driver', 'QTY SJ',
             'IN (KG)', 'OUT (KG)', 'Jumlah Stok Pelindo (KG)',
-            'Remarks', 'Link', 'Status Approval',
-            'Parameter QC', '#cspan', '#cspan', '#cspan', '#cspan', '#cspan', '#cspan', '#cspan', '#cspan', '#cspan', '#cspan'
+            'Remarks', 'Link', 'Status Approval', 'Status QC',
+            'Parameter QC'
         ];
+        for (let i = 0; i < qcParamLabels.length; i++) {
+            tHeader.push('#cspan');
+        }
 
         let tGroupHeader = [
             '#rspan', '#rspan', '#rspan',
             '#rspan', '#rspan', '#rspan', '#rspan', '#rspan', '#rspan', '#rspan',
             '#rspan', '#rspan', '#rspan',
-            '#rspan', '#rspan', '#rspan',
-            'FFA Palmitic', 'FFA Oleic', 'Moisture', 'Impurities', 'Unsaponifiables', 'Sulfur', 'IV', 'Chlorides', 'Phosphorus', 'Metals', 'Link'
-        ];
+            '#rspan', '#rspan', '#rspan', '#rspan'
+        ].concat(qcParamLabels, ['Link']);
 
         let tWidth = [
             '45',   // No
@@ -629,42 +696,41 @@
             '100',  // Remarks
             '110',  // Link (Nota Timbang)
             '110',  // Status Approval
-            '85',   // FFA Palmitic
-            '85',   // FFA Oleic
-            '75',   // Moisture
-            '80',   // Impurities
-            '100',  // Unsaponifiables
-            '75',   // Sulfur
-            '75',   // IV
-            '75',   // Chlorides
-            '80',   // Phosphorus
-            '80',   // Metals
-            '110'   // Link (QC)
-        ];
+            '110'   // Status QC
+        ].concat(qcParamWidths, ['110']);
 
         let tColType = [
             'ro', 'ro', 'ro',
             'ro', 'ro', 'ro', 'ro', 'ro', 'ro', 'ro',
             'ro', 'ro', 'ro',
-            'ro', 'link', 'ro',
-            'ro', 'ro', 'ro', 'ro', 'ro', 'ro', 'ro', 'ro', 'ro', 'ro', 'link'
+            'ro', 'link', 'ro', 'ro'
         ];
+        for (let i = 0; i < qcParamLabels.length; i++) {
+            tColType.push('ro');
+        }
+        tColType.push('link');
 
         let tColAlign = [
             'center', 'center', 'center',
             'left', 'center', 'center', 'left', 'center', 'left', 'right',
             'right', 'right', 'right',
-            'left', 'center', 'center',
-            'right', 'right', 'right', 'right', 'right', 'right', 'right', 'right', 'right', 'right', 'center'
+            'left', 'center', 'center', 'center'
         ];
+        for (let i = 0; i < qcParamLabels.length; i++) {
+            tColAlign.push('right');
+        }
+        tColAlign.push('center');
 
         let tColSort = [
             'int', 'str', 'date',
             'str', 'str', 'str', 'str', 'str', 'str', 'int',
             'int', 'int', 'int',
-            'str', 'str', 'str',
-            'str', 'str', 'str', 'str', 'str', 'str', 'str', 'str', 'str', 'str', 'str'
+            'str', 'str', 'str', 'str'
         ];
+        for (let i = 0; i < qcParamLabels.length; i++) {
+            tColSort.push('str');
+        }
+        tColSort.push('str');
 
         ProjectionGrid = new dhtmlXGridObject('ProjectionGrid');
         ProjectionGrid.setImagePath("./dhtmlx/imgs/");
@@ -693,18 +759,11 @@
             '',
             '',
             '',
-            '',
-            '',
-            '',
-            '',
-            '',
-            '',
-            '',
-            '',
-            '',
-            '',
             ''
         ];
+        for (let i = 0; i < qcParamLabels.length + 1; i++) {
+            tFooter.push('');
+        }
 
         let tFooterStyle = [
             'text-align:center;font-weight:bold;',
@@ -723,19 +782,11 @@
             '',
             '',
             '',
-            '',
-            '',
-            '',
-            '',
-            '',
-            '',
-            '',
-            '',
-            '',
-            '',
-            '',
             ''
         ];
+        for (let i = 0; i < qcParamLabels.length + 1; i++) {
+            tFooterStyle.push('');
+        }
         ProjectionGrid.attachFooter(tFooter.join(','), tFooterStyle);
 
         ProjectionGrid.enableColSpan(true);

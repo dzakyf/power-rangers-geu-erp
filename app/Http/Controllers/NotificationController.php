@@ -20,6 +20,19 @@ class NotificationController extends Controller
         $this->notificationService = $n;
     }
 
+    private function userNotificationQuery($user)
+    {
+        return DB::table('notification')
+            ->where(function ($q) use ($user) {
+                $q->where('Recipient_Id', '=', (string) $user->id)
+                    ->orWhereNull('Recipient_Id');
+            })
+            ->where(function ($q) {
+                $q->whereNull('Expires_At')
+                    ->orWhereRaw('Expires_At >= NOW()');
+            });
+    }
+
     public function getAll()
     {
         $user = $this->userService->getCurrentSessionUserInfo();
@@ -28,21 +41,22 @@ class NotificationController extends Controller
             return response()->json(['data' => []], 401);
         }
 
-        $data = DB::table('notification')
-            ->where(function ($query) use ($user) {
-                $query->where('Recipient_Id', (string) $user->id)
-                    ->orWhereNull('Recipient_Id');
-            })
-            ->where(function ($query) {
-                $query->whereNull('Expires_At')
-                    ->orWhere('Expires_At', '>', Carbon::now());
-            })
+        $data = $this->userNotificationQuery($user)
+            ->select('*')
             ->orderBy('ID', 'desc')
-            ->limit(8)
+            ->limit(15)
             ->get();
 
+        $unreadCount = $this->userNotificationQuery($user)
+            ->where(function ($q) {
+                $q->where('Status', '!=', 'READ')
+                    ->orWhereNull('Status');
+            })
+            ->count();
+
         return response()->json([
-            'data' => $data
+            'data' => $data,
+            'unread_count' => $unreadCount,
         ], 200);
     }
 
@@ -176,8 +190,64 @@ class NotificationController extends Controller
             'Read_At' => Carbon::now(),
         ]);
 
+        $unreadCount = $this->userNotificationQuery($user)
+            ->where(function ($q) {
+                $q->where('Status', '!=', 'READ')
+                    ->orWhereNull('Status');
+            })
+            ->count();
+
         return response()->json([
-            'message' => "success. $lastRow marked notification as read."
+            'message' => "success. $lastRow marked notification as read.",
+            'updated' => $lastRow,
+            'unread_count' => $unreadCount,
+        ], 200);
+    }
+
+    public function markAllAsRead()
+    {
+        $user = $this->userService->getCurrentSessionUserInfo();
+        if (!$user) {
+            return response()->json(['message' => 'Unauthorized'], 401);
+        }
+
+        $updated = $this->userNotificationQuery($user)
+            ->where(function ($q) {
+                $q->where('Status', '!=', 'READ')
+                    ->orWhereNull('Status');
+            })
+            ->update(['Status' => 'READ', 'Read_At' => Carbon::now()]);
+
+        return response()->json([
+            'message' => "success. $updated notifications marked as read.",
+            'updated' => $updated,
+            'unread_count' => 0,
+        ], 200);
+    }
+
+    public function clearRead()
+    {
+        $user = $this->userService->getCurrentSessionUserInfo();
+        if (!$user) {
+            return response()->json(['message' => 'Unauthorized'], 401);
+        }
+
+        $deleted = DB::table('notification')
+            ->where('Recipient_Id', '=', (string) $user->id)
+            ->where('Status', '=', 'READ')
+            ->delete();
+
+        $unreadCount = $this->userNotificationQuery($user)
+            ->where(function ($q) {
+                $q->where('Status', '!=', 'READ')
+                    ->orWhereNull('Status');
+            })
+            ->count();
+
+        return response()->json([
+            'message' => "success. $deleted read notifications cleared.",
+            'deleted' => $deleted,
+            'unread_count' => $unreadCount,
         ], 200);
     }
 

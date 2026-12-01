@@ -90,7 +90,18 @@ class CommercialInvoiceController extends Controller
 
     public function newCommercialInvoice()
     {
-        $sis = ShippingInstruction::where("Status", "FINAL")->get();
+        $usedSiNos = CommercialInvoice::whereNotNull('SI_No')
+            ->where('SI_No', '!=', '')
+            ->pluck('SI_No')
+            ->all();
+
+        $sis = ShippingInstruction::where("Status", "FINAL")
+            ->whereNotNull("Final_SI_No")
+            ->where("Final_SI_No", '!=', '')
+            ->when(!empty($usedSiNos), function ($query) use ($usedSiNos) {
+                $query->whereNotIn('Final_SI_No', $usedSiNos);
+            })
+            ->get();
         $companies = DB::table('supplier')->where("Location", auth()->user()->Location)->get();
         return view('cns.export.ci-new', compact('sis','companies'));
     }
@@ -107,15 +118,30 @@ class CommercialInvoiceController extends Controller
 
     public function newCommercialInvoiceSubmit(Request $request)
     {
+        $finalSiNo = trim((string) $request->input('Final_SI_No', ''));
+        if ($finalSiNo === '') {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Final SI No wajib dipilih.',
+            ], 422);
+        }
+
+        if (CommercialInvoice::where('SI_No', $finalSiNo)->exists()) {
+            return response()->json([
+                'status' => 'error',
+                'message' => "Final SI {$finalSiNo} sudah memiliki Commercial Invoice.",
+            ], 422);
+        }
+
         $r = $request->all();
         unset($r['_token']);
         $r['Created_By'] = auth()->user()->username;
         $r['Created_Date'] = now();
-        $r['SI_No'] = $r['Final_SI_No'];
+        $r['SI_No'] = $finalSiNo;
         unset($r['Final_SI_No']);
         $r['Status'] = "CREATED";
 
-        $getSI = ShippingInstruction::where("Final_SI_No", $request->Final_SI_No)->first();
+        $getSI = ShippingInstruction::where("Final_SI_No", $finalSiNo)->first();
         if ($getSI) {
             $getVS = VesselSchedule::where("Order_No", $getSI->Order_No)->first();
             if ($getVS) {
@@ -134,46 +160,82 @@ class CommercialInvoiceController extends Controller
 
         CommercialInvoice::create($r);
 
-        echo "success";
+        return response("success");
     }
 
     public function detailCommercialInvoice(Request $request)
     {
-        $sis = ShippingInstruction::where("Status", "FINAL")->get();
-        $companies = DB::table('supplier')->where("Location", auth()->user()->Location)->get();
         $ci = CommercialInvoice::where("Inv_No", $request->Task)->first();
-        $ro = $ci->Status == 'CREATED' ? ['input' => '', 'select' => ''] : ['input' => 'readonly', 'select' => 'disabled'];
+        abort_if(!$ci, 404);
+
+        $usedSiNos = CommercialInvoice::whereNotNull('SI_No')
+            ->where('SI_No', '!=', '')
+            ->where('ID', '!=', $ci->ID)
+            ->pluck('SI_No')
+            ->all();
+
+        $sis = ShippingInstruction::where("Status", "FINAL")
+            ->whereNotNull("Final_SI_No")
+            ->where("Final_SI_No", '!=', '')
+            ->when(!empty($usedSiNos), function ($query) use ($usedSiNos) {
+                $query->whereNotIn('Final_SI_No', $usedSiNos);
+            })
+            ->get();
+        $companies = DB::table('supplier')->where("Location", auth()->user()->Location)->get();
+        $ro = in_array($ci->Status, ['CREATED', 'REJECTED']) ? ['input' => '', 'select' => ''] : ['input' => 'readonly', 'select' => 'disabled'];
         return view('cns.export.ci-detail', compact('sis','companies', 'ci', 'ro'));
     }
 
     public function detailCommercialInvoiceSubmit(Request $request)
     {
         $r = $request->all();
-        $id = $r['id'];
+        $id = $r['id'] ?? null;
         unset($r['_token']);
         unset($r['id']);
         $cekCI = CommercialInvoice::where('ID', $id)->first();
         if (!$cekCI) {
-            echo "error";
-            return;
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Commercial Invoice tidak ditemukan.',
+            ], 404);
         }
+
+        $finalSiNo = trim((string) ($request->input('Final_SI_No') ?: $cekCI->SI_No));
+        if ($finalSiNo === '') {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Final SI No wajib dipilih.',
+            ], 422);
+        }
+
+        if (CommercialInvoice::where('SI_No', $finalSiNo)->where('ID', '!=', $cekCI->ID)->exists()) {
+            return response()->json([
+                'status' => 'error',
+                'message' => "Final SI {$finalSiNo} sudah dipakai pada Commercial Invoice lain.",
+            ], 422);
+        }
+
+        $save = (int) ($r['save'] ?? 1);
         $notes = "";
-        $status = "";
-        if ($r['save'] == 1) {
+        $status = $cekCI->Status;
+        if ($cekCI->Status === 'REJECTED') {
+            $notes = "REVISE REJECTED COMMERCIAL INVOICE";
+            $status = "CREATED";
+        } elseif ($save === 1) {
             $notes = "SAVE AS DRAFT COMMERCIAL INVOICE";
             $status = "CREATED";
-        }elseif($r['save'] == 2){
+        } elseif ($save === 2) {
             $notes = "SUBMIT TO FINAL COMMERCIAL INVOICE";
             $status = "FINAL";
         }
         unset($r['save']);
         $r['Created_By'] = auth()->user()->username;
         $r['Created_Date'] = now();
-        $r['SI_No'] = $r['Final_SI_No'];
-        $r['status'] = $status;
+        $r['SI_No'] = $finalSiNo;
+        $r['Status'] = $status;
         unset($r['Final_SI_No']);
 
-        $getSI = ShippingInstruction::where("Final_SI_No", $request->Final_SI_No)->first();
+        $getSI = ShippingInstruction::where("Final_SI_No", $finalSiNo)->first();
         if ($getSI) {
             $getVS = VesselSchedule::where("Order_No", $getSI->Order_No)->first();
             if ($getVS) {
@@ -191,6 +253,6 @@ class CommercialInvoiceController extends Controller
         }
 
         CommercialInvoice::where('ID',$id)->update($r);
-        echo "success";
+        return response("success");
     }
 }

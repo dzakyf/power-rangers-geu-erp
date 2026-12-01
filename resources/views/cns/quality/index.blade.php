@@ -3,7 +3,12 @@
 @section('content-wrapper')
 @csrf
 @php
+    $qcService = app(\App\Services\CNS\QcParameterService::class);
     $category = $category ?? 'ALL';
+    $activeParameters = collect($activeParameters ?? $qcService->getActiveParameters())->values();
+    $allParameters = collect($allParameters ?? $qcService->getAllParameters())->values();
+    $qcGridConfig = $qcGridConfig ?? $qcService->buildQualityGridConfig($activeParameters);
+
     if ($category === 'INTERNAL') {
         $title = 'QUALITY CONTROL INTERNAL';
         $sub = 'Internal';
@@ -33,6 +38,9 @@
             </button>
             <button type="button" id="DetailQC" name="DetailQC" class="btn btn-info btn-sm" onclick="detailQC()">
                 <i class="fa fa-eye"></i> Detail
+            </button>
+            <button type="button" id="CompareQC" name="CompareQC" class="btn btn-warning btn-sm" onclick="openSurveyorComparisonModal()">
+                <i class="fa fa-balance-scale"></i> Bandingkan
             </button>
             <button type="button" id="PrintQC" name="PrintQC" class="btn btn-secondary btn-sm" onclick="printQC()">
                 <i class="fa fa-print"></i> Print
@@ -134,11 +142,60 @@
     </div>
 </div>
 
-@include('cns.quality.create', ['category' => $category, 'contracts' => $contracts, 'tanks' => $tanks ?? collect(), 'bookings' => $bookings ?? collect()])
-@include('cns.quality.edit', ['category' => $category, 'contracts' => $contracts, 'tanks' => $tanks ?? collect(), 'bookings' => $bookings ?? collect()])
+@include('cns.quality.create', [
+    'category'         => $category,
+    'contracts'        => $contracts,
+    'tanks'            => $tanks ?? collect(),
+    'bookings'         => $bookings ?? collect(),
+    'activeParameters' => $activeParameters,
+    'allParameters'    => $allParameters,
+    'qcGridConfig'     => $qcGridConfig,
+])
+@include('cns.quality.edit', [
+    'category'         => $category,
+    'contracts'        => $contracts,
+    'tanks'            => $tanks ?? collect(),
+    'bookings'         => $bookings ?? collect(),
+    'activeParameters' => $activeParameters,
+    'allParameters'    => $allParameters,
+    'qcGridConfig'     => $qcGridConfig,
+])
+
+<div class="modal fade" id="SurveyorComparisonModal" tabindex="-1" role="dialog" aria-labelledby="SurveyorComparisonModalLabel" aria-hidden="true">
+    <div class="modal-dialog modal-lg" role="document">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h5 class="modal-title font-weight-bold" id="SurveyorComparisonModalLabel">Perbandingan QC: Internal vs Surveyor</h5>
+                <button type="button" class="close" data-dismiss="modal" aria-label="Close">&times;</button>
+            </div>
+            <div class="modal-body">
+                <div class="mb-2 small text-muted" id="cmpModalMeta"></div>
+                <div class="table-responsive">
+                    <table class="table table-bordered table-sm table-striped mb-0 text-center" style="font-size:0.85rem;">
+                        <thead class="thead-light">
+                            <tr>
+                                <th style="text-align:left;">Parameter QC</th>
+                                <th>Metode QC</th>
+                                <th>Internal</th>
+                                <th>Surveyor</th>
+                                <th>Selisih</th>
+                                <th>Deviasi (%)</th>
+                            </tr>
+                        </thead>
+                        <tbody id="cmpModalBody"></tbody>
+                    </table>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-secondary btn-sm" data-dismiss="modal">Tutup</button>
+            </div>
+        </div>
+    </div>
+</div>
 
 <script>
     var currentCategory = "{{ $category }}";
+    var qcGridConfig = @json($qcGridConfig);
     var ProjectionGrid = null;
 
     $(document).ready(function() {
@@ -182,25 +239,35 @@
         var count = res.total_tests || 0;
         $('#qcMonthlyTotalBadge').text(count + ' Data Pengujian');
 
-        var leftTbody = $('#qcMonthlyStatsBodyLeft');
-        var rightTbody = $('#qcMonthlyStatsBodyRight');
-        leftTbody.empty();
-        rightTbody.empty();
+        var leftTbody = $('#qcMonthlyStatsBodyLeft').empty();
+        var rightTbody = $('#qcMonthlyStatsBodyRight').empty();
 
-        var params = res.parameters || [];
+        var params = Array.isArray(res.parameters) ? res.parameters : [];
+        if (params.length === 0) {
+            leftTbody.append('<tr><td colspan="4" class="text-muted text-center">Belum ada parameter QC</td></tr>');
+            return;
+        }
+
+        var splitIdx = Math.ceil(params.length / 2);
         params.forEach(function(p, idx) {
             var minVal = (p.min !== null && p.min !== undefined) ? Number(p.min).toFixed(2) : '-';
             var maxVal = (p.max !== null && p.max !== undefined) ? Number(p.max).toFixed(2) : '-';
-            var rowHtml = '<tr>' +
-                '<td class="text-left font-weight-bold">' + p.name + '</td>' +
-                '<td style="color: #000; font-weight: 600;">' + p.unit + '</td>' +
-                '<td class="text-right text-success font-weight-bold">' + minVal + '</td>' +
-                '<td class="text-right text-danger font-weight-bold">' + maxVal + '</td>' +
-                '</tr>';
-            if (idx < 4) {
-                leftTbody.append(rowHtml);
+
+            var $nameCell = $('<td class="text-left font-weight-bold"></td>').text(p.name || p.grid_label || p.code || '-');
+            if (p.is_active === false) {
+                $nameCell.append($('<span class="badge badge-secondary ml-1">Nonaktif</span>'));
+            }
+
+            var $tr = $('<tr></tr>');
+            $tr.append($nameCell);
+            $tr.append($('<td style="color: #000; font-weight: 600;"></td>').text(p.unit || '-'));
+            $tr.append($('<td class="text-right text-success font-weight-bold"></td>').text(minVal));
+            $tr.append($('<td class="text-right text-danger font-weight-bold"></td>').text(maxVal));
+
+            if (idx < splitIdx) {
+                leftTbody.append($tr);
             } else {
-                rightTbody.append(rowHtml);
+                rightTbody.append($tr);
             }
         });
     }
@@ -301,60 +368,72 @@
         });
     }
 
+    function sanitizeDhtmlxHeaderText(text) {
+        return String(text === null || text === undefined ? '' : text).replace(/,/g, ' ');
+    }
+
+    function getParamGridWidth(param) {
+        var legacyWidths = {
+            'FFA_As_Palmitic': '85',
+            'FFA_As_Oleic': '85',
+            'Moisture': '75',
+            'Impurities': '80',
+            'Unsaponifiables': '100',
+            'Sulphur': '75',
+            'IV': '75',
+            'Total_Chlorides': '75',
+            'Phosphorus': '80',
+            'Total_Metals': '80'
+        };
+        if (legacyWidths[param.code]) {
+            return legacyWidths[param.code];
+        }
+        var label = String(param.grid_label || param.name || param.code || '');
+        return String(Math.max(85, Math.min(140, (label.length * 8) + 20)));
+    }
+
     function initProjectionGrid() {
         $('#ProjectionSection').show();
 
-        // 51 columns (47 visible + 4 hidden):
-        // 0: No, 1: Kode QC, 2: Tanggal, 3: Jenis QC, 4: Lab, 5: Source
-        // 6..15: Top (10 cols)
-        // 16..25: Middle (10 cols)
-        // 26..35: Bottom (10 cols)
-        // 36..45: Average (10 cols)
-        // 46: Attachment
-        // 47: Contract_ID (hidden), 48: Booking_ID (hidden), 49: QC_Category (hidden), 50: Tank_ID (hidden), 51: QC_Method (hidden)
-        let tHeader = [
-            'No', 'Kode QC', 'Tanggal', 'Jenis QC', 'Lab', 'Source',
-            'Top', '#cspan', '#cspan', '#cspan', '#cspan', '#cspan', '#cspan', '#cspan', '#cspan', '#cspan',
-            'Middle', '#cspan', '#cspan', '#cspan', '#cspan', '#cspan', '#cspan', '#cspan', '#cspan', '#cspan',
-            'Bottom', '#cspan', '#cspan', '#cspan', '#cspan', '#cspan', '#cspan', '#cspan', '#cspan', '#cspan',
-            'Average', '#cspan', '#cspan', '#cspan', '#cspan', '#cspan', '#cspan', '#cspan', '#cspan', '#cspan',
-            'Attachment',
-            'Contract_ID', 'Booking_ID', 'QC_Category', 'Tank_ID', 'QC_Method'
-        ];
+        var gridParams = Array.isArray(qcGridConfig.params) ? qcGridConfig.params : [];
+        var tHeader = ['No', 'Kode QC', 'Tanggal', 'Jenis QC', 'Lab', 'Source'];
+        var tGroupHeader = ['#rspan', '#text_filter', '#text_filter', '#select_filter', '#select_filter', '#select_filter'];
+        var tTopHeader = ['#rspan', '#rspan', '#rspan', '#rspan', '#rspan', '#rspan'];
+        var tWidth = ['45', '140', '95', '85', '85', '85'];
 
-        let tGroupHeader = [
-            '#rspan', '#text_filter', '#text_filter', '#select_filter', '#select_filter', '#select_filter',
-            'FFA Palmitic', 'FFA Oleic', 'Moisture', 'Impurities', 'Unsaponifiables', 'Sulfur', 'IV', 'Chlorides', 'Phosphorus', 'Metals',
-            'FFA Palmitic', 'FFA Oleic', 'Moisture', 'Impurities', 'Unsaponifiables', 'Sulfur', 'IV', 'Chlorides', 'Phosphorus', 'Metals',
-            'FFA Palmitic', 'FFA Oleic', 'Moisture', 'Impurities', 'Unsaponifiables', 'Sulfur', 'IV', 'Chlorides', 'Phosphorus', 'Metals',
-            'FFA Palmitic', 'FFA Oleic', 'Moisture', 'Impurities', 'Unsaponifiables', 'Sulfur', 'IV', 'Chlorides', 'Phosphorus', 'Metals',
-            '#rspan',
-            '#rspan', '#rspan', '#rspan', '#rspan', '#rspan'
-        ];
+        var levelTitles = ['Top', 'Middle', 'Bottom', 'Average'];
+        if (gridParams.length > 0) {
+            levelTitles.forEach(function(levelTitle) {
+                tHeader.push(levelTitle);
+                for (var i = 1; i < gridParams.length; i++) {
+                    tHeader.push('#cspan');
+                }
+                gridParams.forEach(function(p) {
+                    tGroupHeader.push(sanitizeDhtmlxHeaderText(p.grid_label || p.name || p.code));
+                    tTopHeader.push(sanitizeDhtmlxHeaderText(p.unit || '-'));
+                    tWidth.push(getParamGridWidth(p));
+                });
+            });
+        }
 
-        let tTopHeader = [
-            '#rspan', '#rspan', '#rspan', '#rspan', '#rspan', '#rspan',
-            '%', '%', '%', '%', '%', 'ppm', 'g I2', 'ppm', 'ppm', 'ppm',
-            '%', '%', '%', '%', '%', 'ppm', 'g I2', 'ppm', 'ppm', 'ppm',
-            '%', '%', '%', '%', '%', 'ppm', 'g I2', 'ppm', 'ppm', 'ppm',
-            '%', '%', '%', '%', '%', 'ppm', 'g I2', 'ppm', 'ppm', 'ppm',
-            '#rspan',
-            '#rspan', '#rspan', '#rspan', '#rspan', '#rspan'
-        ];
+        // Trailing visible Attachment + hidden metadata columns matching qcGridConfig
+        tHeader.push('Attachment', 'Contract_ID', 'Booking_ID', 'QC_Category', 'Tank_ID', 'QC_Methods', 'Internal_Comparison', 'Param_Values_Json');
+        tGroupHeader.push('#rspan', '#rspan', '#rspan', '#rspan', '#rspan', '#rspan', '#rspan', '#rspan');
+        tTopHeader.push('#rspan', '#rspan', '#rspan', '#rspan', '#rspan', '#rspan', '#rspan', '#rspan');
+        tWidth.push('110', '50', '50', '50', '50', '50', '50', '50');
 
-        let tWidth = [
-            '45', '140', '95', '85', '85', '85',
-            '85', '85', '75', '80', '100', '75', '75', '75', '80', '80',
-            '85', '85', '75', '80', '100', '75', '75', '75', '80', '80',
-            '85', '85', '75', '80', '100', '75', '75', '75', '80', '80',
-            '85', '85', '75', '80', '100', '75', '75', '75', '80', '80',
-            '110',
-            '50', '50', '50', '50', '50'
-        ];
-
-        let tColType = tHeader.map(() => 'ro');
-        let tColAlign = tHeader.map((e, i) => (i < 6 ? 'center' : (i === 46 ? 'center' : (i >= 47 ? 'left' : 'right'))));
-        let tColSort = tHeader.map((e, i) => (i === 0 ? 'int' : (i === 2 ? 'date' : 'str')));
+        var tColType = tHeader.map(function() { return 'ro'; });
+        var tColAlign = tHeader.map(function(e, i) {
+            if (i < qcGridConfig.leadingCols) return 'center';
+            if (i === qcGridConfig.attachmentCol) return 'center';
+            if (i >= qcGridConfig.contractCol) return 'left';
+            return 'right';
+        });
+        var tColSort = tHeader.map(function(e, i) {
+            if (i === 0) return 'int';
+            if (i === 2) return 'date';
+            return 'str';
+        });
 
         ProjectionGrid = new dhtmlXGridObject('ProjectionGrid');
         ProjectionGrid.setImagePath("./dhtmlx/imgs/");
@@ -368,11 +447,9 @@
         ProjectionGrid.setSkin("dhx_skyblue");
         ProjectionGrid.init();
 
-        ProjectionGrid.setColumnHidden(47, true);
-        ProjectionGrid.setColumnHidden(48, true);
-        ProjectionGrid.setColumnHidden(49, true);
-        ProjectionGrid.setColumnHidden(50, true);
-        ProjectionGrid.setColumnHidden(51, true);
+        for (var col = qcGridConfig.contractCol; col <= qcGridConfig.paramValuesCol; col++) {
+            ProjectionGrid.setColumnHidden(col, true);
+        }
 
         QualityPagination = initCnsGridPagination(ProjectionGrid, {
             pageSize: 25,
@@ -408,13 +485,143 @@
         loadQualityGrid();
 
         ProjectionGrid.attachEvent('onRowDblClicked', function(rId, cInd) {
-            if (cInd === 46) {
+            if (cInd === qcGridConfig.attachmentCol) {
                 var url = ProjectionGrid.cells(rId, cInd).getValue();
                 if (url && url !== '-' && url !== '') {
                     window.open(url, '_blank');
                 }
             }
         });
+    }
+
+    function openSurveyorComparisonModal() {
+        var rowId = ProjectionGrid ? ProjectionGrid.getSelectedRowId() : null;
+        if (!rowId) {
+            swal('Perhatian', 'Silahkan pilih baris COA Surveyor terlebih dahulu', 'warning');
+            return;
+        }
+
+        var qcType = ProjectionGrid.cells(rowId, 3).getValue();
+        if (qcType !== 'SURVEYOR') {
+            swal('Perhatian', 'Perbandingan hanya tersedia untuk jenis QC SURVEYOR', 'warning');
+            return;
+        }
+
+        var kodeQc = ProjectionGrid.cells(rowId, 1).getValue() || '-';
+        var tanggal = ProjectionGrid.cells(rowId, 2).getValue() || '-';
+        var methodsRaw = ProjectionGrid.cells(rowId, qcGridConfig.methodsCol) ? ProjectionGrid.cells(rowId, qcGridConfig.methodsCol).getValue() : '';
+        var internalRaw = ProjectionGrid.cells(rowId, qcGridConfig.internalCol) ? ProjectionGrid.cells(rowId, qcGridConfig.internalCol).getValue() : '';
+        var paramValuesRaw = ProjectionGrid.cells(rowId, qcGridConfig.paramValuesCol) ? ProjectionGrid.cells(rowId, qcGridConfig.paramValuesCol).getValue() : '';
+
+        var methods = {};
+        var internalMap = {};
+        var paramValues = {};
+        try { if (methodsRaw && methodsRaw !== '-') methods = JSON.parse(methodsRaw) || {}; } catch (e) {}
+        try { if (internalRaw && internalRaw !== '-') internalMap = JSON.parse(internalRaw) || {}; } catch (e) {}
+        try { if (paramValuesRaw && paramValuesRaw !== '-') paramValues = JSON.parse(paramValuesRaw) || {}; } catch (e) {}
+
+        var pvLevels = paramValues.levels || {};
+        var pvAverage = pvLevels.AVERAGE || {};
+        var pvInternal = $.extend({}, internalMap, pvLevels.INTERNAL || {});
+        var pvMethods = $.extend({}, methods, paramValues.methods || {});
+        var pvDiffs = paramValues.diffs || {};
+        var pvDeviations = paramValues.deviations || {};
+        var inactiveMeta = paramValues.inactive_meta || {};
+
+        var cmpList = [];
+        var seenCodes = {};
+        var activeGridParams = Array.isArray(qcGridConfig.params) ? qcGridConfig.params : [];
+        activeGridParams.forEach(function(p, idx) {
+            seenCodes[p.code] = true;
+            cmpList.push({
+                key: p.code,
+                label: p.name || p.grid_label || p.code,
+                unit: p.unit || '',
+                is_active: true,
+                gridIdx: idx
+            });
+        });
+
+        var extraCodes = {};
+        Object.keys(inactiveMeta).forEach(function(c) { extraCodes[c] = true; });
+        Object.keys(pvAverage).forEach(function(c) { extraCodes[c] = true; });
+        Object.keys(pvInternal).forEach(function(c) { extraCodes[c] = true; });
+        Object.keys(pvMethods).forEach(function(c) { extraCodes[c] = true; });
+
+        Object.keys(extraCodes).forEach(function(code) {
+            if (seenCodes[code]) {
+                return;
+            }
+            var hasAvg = Object.prototype.hasOwnProperty.call(pvAverage, code) && pvAverage[code] !== null && pvAverage[code] !== '';
+            var hasInt = Object.prototype.hasOwnProperty.call(pvInternal, code) && pvInternal[code] !== null && pvInternal[code] !== '';
+            var hasMethod = Object.prototype.hasOwnProperty.call(pvMethods, code) && String(pvMethods[code] || '').trim() !== '';
+            if (!hasAvg && !hasInt && !hasMethod) {
+                return;
+            }
+            var meta = inactiveMeta[code] || {};
+            seenCodes[code] = true;
+            cmpList.push({
+                key: code,
+                label: meta.name || code,
+                unit: meta.unit || '',
+                is_active: false,
+                gridIdx: null
+            });
+        });
+
+        $('#cmpModalMeta').text('Kode QC: ' + kodeQc + ' | Tanggal: ' + tanggal);
+        var $tbody = $('#cmpModalBody').empty();
+
+        cmpList.forEach(function(p) {
+            var srvRaw = '';
+            if (Object.prototype.hasOwnProperty.call(pvAverage, p.key) && pvAverage[p.key] !== null && pvAverage[p.key] !== '') {
+                srvRaw = String(pvAverage[p.key]);
+            } else if (p.gridIdx !== null) {
+                var cellVal = ProjectionGrid.cells(rowId, qcGridConfig.avgStart + p.gridIdx).getValue();
+                srvRaw = (typeof cleanCell === 'function')
+                    ? cleanCell(cellVal)
+                    : String(cellVal === null || cellVal === undefined || cellVal === '-' ? '' : cellVal).replace('%', '').trim();
+            }
+
+            var srvNum = srvRaw !== '' ? cnsParseNumber(srvRaw, NaN) : NaN;
+            var intNum = (pvInternal[p.key] !== undefined && pvInternal[p.key] !== null && pvInternal[p.key] !== '')
+                ? cnsParseNumber(pvInternal[p.key], NaN)
+                : NaN;
+
+            var diffText = '-';
+            var devText = '-';
+            if (!isNaN(srvNum) && !isNaN(intNum)) {
+                var diff = Math.abs(srvNum - intNum);
+                diffText = cnsFormatNumber(diff, 2);
+                if (intNum !== 0) {
+                    devText = cnsFormatNumber((diff / Math.abs(intNum)) * 100, 2) + '%';
+                }
+            } else {
+                if (pvDiffs[p.key] !== undefined && pvDiffs[p.key] !== null && pvDiffs[p.key] !== '') {
+                    diffText = cnsFormatNumber(pvDiffs[p.key], 2);
+                }
+                if (pvDeviations[p.key] !== undefined && pvDeviations[p.key] !== null && pvDeviations[p.key] !== '') {
+                    devText = cnsFormatNumber(pvDeviations[p.key], 2) + '%';
+                }
+            }
+
+            var labelText = p.unit ? (p.label + ' (' + p.unit + ')') : p.label;
+            var $labelTd = $('<td class="text-left font-weight-bold"></td>').text(labelText);
+            if (!p.is_active) {
+                $labelTd.append($('<span class="badge badge-secondary ml-1">Nonaktif</span>'));
+            }
+
+            var $tr = $('<tr></tr>');
+            $tr.append($labelTd);
+            $tr.append($('<td></td>').text(pvMethods[p.key] || '-'));
+            $tr.append($('<td class="text-right"></td>').text(!isNaN(intNum) ? cnsFormatNumber(intNum, 2) : '-'));
+            $tr.append($('<td class="text-right font-weight-bold"></td>').text(!isNaN(srvNum) ? cnsFormatNumber(srvNum, 2) : '-'));
+            $tr.append($('<td class="text-right"></td>').text(diffText));
+            $tr.append($('<td class="text-right"></td>').text(devText));
+            $tbody.append($tr);
+        });
+
+        $('#SurveyorComparisonModal').modal('show');
     }
 </script>
 @endsection

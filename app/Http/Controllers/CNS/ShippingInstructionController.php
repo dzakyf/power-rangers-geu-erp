@@ -5,6 +5,7 @@ namespace App\Http\Controllers\CNS;
 use App\Http\Controllers\Controller;
 use App\ShippingInstruction;
 use App\Services\CNS\ShippingInstructionPdfService;
+use App\Services\NotificationService;
 use App\Support\DhtmlxGridPagination;
 use App\User;
 use App\VesselSchedule;
@@ -13,6 +14,7 @@ use App\VesselScheduleDtlLog;
 use App\VesselScheduleLog;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 
 class ShippingInstructionController extends Controller
 {
@@ -43,7 +45,7 @@ class ShippingInstructionController extends Controller
     public function indexShippingInstructionXml(Request $request)
     {
         $query = ShippingInstruction::whereBetween('SI_Date', [$request->tgl1, $request->tgl2])
-            ->whereIn('Status', ['DRAFT', 'CREATED', 'APPROVED']);
+            ->whereIn('Status', ['DRAFT', 'CREATED', 'APPROVED', 'REJECTED']);
 
         $colMap = [
             1 => 'Order_No',
@@ -149,8 +151,9 @@ class ShippingInstructionController extends Controller
 
         $counter = ShippingInstruction::where("SI_Date", 'LIKE', date("Y-m") . '%')->count();
         $SINo = "SI/EXP/" . sprintf('%03d', $counter + 1) . "/" . $this->getRomawi((int) date("n")) . "/" . date("Y");
+        $approvers = function_exists('cns_eligible_approvers') ? cns_eligible_approvers() : collect();
 
-        return view('cns.export.si-new', compact('contracts', 'companies', 'masProducts', 'SINo'));
+        return view('cns.export.si-new', compact('contracts', 'companies', 'masProducts', 'SINo', 'approvers'));
     }
 
     public function getOrderDetail(Request $request)
@@ -214,6 +217,7 @@ class ShippingInstructionController extends Controller
             'Delivery_Terms' => 'nullable|string|max:255',
             'Consignee' => 'nullable|string|max:50',
             'PEB_Date' => 'nullable|date',
+            'approved_by' => 'nullable|integer|exists:users,id',
         ]);
 
         $contract = DB::table('cns_buyer_contracts')
@@ -264,10 +268,31 @@ class ShippingInstructionController extends Controller
             'HS_Code' => (string) $request->input('HS_Code', ''),
             'Product_Name' => (string) $request->input('Product_Name', ''),
             'Remarks' => $request->input('Remarks'),
+            'approved_by' => $data['approved_by'] ?? null,
             'Status' => 'DRAFT',
             'Created_Date' => now(),
             'Created_By' => auth()->user()->username,
         ]);
+
+        if (!empty($data['approved_by'])) {
+            $user = auth()->user();
+            try {
+                app(NotificationService::class)->notifyPendingApproval(
+                    'Shipping Instructions',
+                    (string) $data['SI_No'],
+                    (int) $data['approved_by'],
+                    $user ? (int) $user->id : null,
+                    $user ? (string) ($user->Name ?: $user->username) : 'System',
+                    url('cns-export-shipping-instruction')
+                );
+            } catch (\Throwable $e) {
+                Log::warning('Failed to send Shipping Instructions pending-approval notification', [
+                    'si_no' => $data['SI_No'],
+                    'approver_id' => $data['approved_by'],
+                    'error' => $e->getMessage(),
+                ]);
+            }
+        }
 
         return response()->json(['status' => 'success', 'message' => 'Draft Shipping Instructions created successfully']);
     }
@@ -429,8 +454,8 @@ class ShippingInstructionController extends Controller
 
         if ($si->Contract_ID) {
             $usedOrderNos = ShippingInstruction::whereNotNull('Order_No')
+                ->where('Order_No', '!=', '')
                 ->where('id', '!=', $si->id)
-                ->whereIn('Status', ['DRAFT', 'CREATED', 'APPROVED'])
                 ->pluck('Order_No')
                 ->all();
 
@@ -525,7 +550,6 @@ class ShippingInstructionController extends Controller
 
             $usedByOtherSi = ShippingInstruction::where('Order_No', $orderNo)
                 ->where('id', '!=', $si->id)
-                ->whereIn('Status', ['DRAFT', 'CREATED', 'APPROVED'])
                 ->exists();
 
             if ($usedByOtherSi) {
@@ -586,13 +610,15 @@ class ShippingInstructionController extends Controller
                 VesselScheduleDtl::active()->whereIn('ID', $selected)->update(['SI_No' => $si->SI_No]);
             }
 
-            if ($si->Status !== 'APPROVED') {
+            if (!in_array($si->Status, ['APPROVED', 'FINAL'])) {
                 $si->Status = !empty($selected) ? 'CREATED' : 'DRAFT';
             }
 
             if (!empty($selected)) {
                 $this->writeSiScheduleLog($order, 'UPDATE SI', $selected);
             }
+        } elseif ($si->Status === 'REJECTED') {
+            $si->Status = 'DRAFT';
         }
 
         $si->save();

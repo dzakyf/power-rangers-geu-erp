@@ -1,16 +1,5 @@
 @php
-    $qcParameters = [
-        ['key' => 'FFA_As_Palmitic', 'label' => '1. FFA (As Palmitic)', 'unit' => '%', 'required' => false],
-        ['key' => 'FFA_As_Oleic',    'label' => '2. FFA (As Oleic)',    'unit' => '%', 'required' => false],
-        ['key' => 'Moisture',        'label' => '3. Moisture',          'unit' => '%', 'required' => false],
-        ['key' => 'Impurities',      'label' => '4. Impurities',        'unit' => '%', 'required' => false],
-        ['key' => 'Unsaponifiables', 'label' => '5. Unsaponifiables',   'unit' => '%', 'required' => false],
-        ['key' => 'Sulphur',         'label' => '6. Total Sulfur',      'unit' => 'ppm', 'required' => false],
-        ['key' => 'IV',              'label' => '7. Iodine Value (IV)', 'unit' => 'g I2/100g', 'required' => false],
-        ['key' => 'Total_Chlorides', 'label' => '8. Chlorides',         'unit' => 'ppm', 'required' => false],
-        ['key' => 'Phosphorus',      'label' => '9. Phosphorus',        'unit' => 'ppm', 'required' => false],
-        ['key' => 'Total_Metals',    'label' => '10. Total Metals',     'unit' => 'ppm', 'required' => false],
-    ];
+    $qcParameters = $qcParameters ?? app(\App\Services\CNS\QcParameterService::class)->getActiveParameters();
 @endphp
 <div id="FormQualityControl" class="mt-3" style="display:none;">
     <div class="cns-section-header">CREATE INBOUND MOVEMENT</div>
@@ -138,47 +127,75 @@
                         </div>
                         <div class="col-lg-8 mb-3">
                             <div class="form-group">
-                                <label class="font-weight-bold">QC Inbound</label>
-                                <p class="text-muted small mb-2">Parameter hasil uji laboratorium (TOP, MIDDLE, BOTTOM, dan AVERAGE).</p>
+                                <label class="font-weight-bold">QC Inbound (Internal)</label>
+                                <p class="text-muted small mb-2">Parameter hasil uji laboratorium internal (TOP, MIDDLE, BOTTOM, dan AVERAGE) beserta batas toleransi.</p>
 
                                 <div class="table-responsive">
-                                    <table class="table table-bordered table-striped text-center align-middle" style="background-color:#fff;">
+                                    <table id="create_qc_inbound_table" class="table table-bordered table-striped text-center align-middle mb-2" style="background-color:#fff;">
                                         <thead class="thead-light">
                                             <tr>
-                                                <th style="width:36%;text-align:left;vertical-align:middle;">Parameter QC</th>
-                                                <th style="width:16%;vertical-align:middle;">TOP</th>
-                                                <th style="width:16%;vertical-align:middle;">MIDDLE</th>
-                                                <th style="width:16%;vertical-align:middle;">BOTTOM</th>
-                                                <th style="width:16%;vertical-align:middle;background-color:#e8f4f8;">AVERAGE</th>
+                                                <th style="width:28%;text-align:left;vertical-align:middle;">Parameter QC</th>
+                                                <th style="width:12%;vertical-align:middle;">TOP</th>
+                                                <th style="width:12%;vertical-align:middle;">MIDDLE</th>
+                                                <th style="width:12%;vertical-align:middle;">BOTTOM</th>
+                                                <th style="width:13%;vertical-align:middle;background-color:#e8f4f8;">AVERAGE</th>
+                                                <th style="width:13%;vertical-align:middle;">Toleransi</th>
+                                                <th style="width:10%;vertical-align:middle;">Status</th>
                                             </tr>
                                         </thead>
                                         <tbody>
-                                            @foreach($qcParameters as $param)
-                                            <tr>
+                                            @foreach($qcParameters as $idx => $param)
+                                            @php
+                                                $tolMin = $param->tolerance_min ?? null;
+                                                $tolMax = $param->tolerance_max ?? null;
+                                                $tolUnit = $param->unit ?? '';
+                                                if ($tolMin !== null && $tolMax !== null) {
+                                                    $tolLabel = number_format((float) $tolMin, 2) . ' - ' . number_format((float) $tolMax, 2) . $tolUnit;
+                                                } elseif ($tolMax !== null) {
+                                                    $tolLabel = number_format((float) $tolMax, 2) . $tolUnit;
+                                                } elseif ($tolMin !== null) {
+                                                    $tolLabel = number_format((float) $tolMin, 2) . $tolUnit;
+                                                } else {
+                                                    $tolLabel = '-';
+                                                }
+                                            @endphp
+                                            <tr data-qc-param-code="{{ $param->code }}"
+                                                data-param-name="{{ $param->name }}"
+                                                data-tol-min="{{ $tolMin !== null ? (float) $tolMin : '' }}"
+                                                data-tol-max="{{ $tolMax !== null ? (float) $tolMax : '' }}">
                                                 <td class="text-left font-weight-bold" style="vertical-align:middle;">
-                                                    {{ $param['label'] }} <span class="badge badge-light text-secondary border ml-1">{{ $param['unit'] }}</span>
+                                                    {{ $idx + 1 }}. {{ $param->name }}
+                                                    @if(!empty($param->unit))
+                                                        <span class="badge bg-light text-secondary border ml-1">{{ $param->unit }}</span>
+                                                    @endif
                                                 </td>
                                                 <td>
-                                                    <input type="text" inputmode="decimal" name="top_{{ $param['key'] }}" id="create_top_{{ $param['key'] }}"
-                                                           class="text-black form-control text-right cns-decimal" oninput="onCreateQcInput('{{ $param['key'] }}')" />
+                                                    <input type="text" inputmode="decimal" name="top_{{ $param->code }}" id="create_top_{{ $param->code }}"
+                                                           class="text-black form-control text-right cns-decimal" style="font-size:0.8rem;" oninput="onCreateQcInput('{{ $param->code }}')" />
                                                 </td>
                                                 <td>
-                                                    <input type="text" inputmode="decimal" name="middle_{{ $param['key'] }}" id="create_middle_{{ $param['key'] }}"
-                                                           class="text-black form-control text-right cns-decimal" oninput="onCreateQcInput('{{ $param['key'] }}')" />
+                                                    <input type="text" inputmode="decimal" name="middle_{{ $param->code }}" id="create_middle_{{ $param->code }}"
+                                                           class="text-black form-control text-right cns-decimal" style="font-size:0.8rem;" oninput="onCreateQcInput('{{ $param->code }}')" />
                                                 </td>
                                                 <td>
-                                                    <input type="text" inputmode="decimal" name="bottom_{{ $param['key'] }}" id="create_bottom_{{ $param['key'] }}"
-                                                           class="text-black form-control text-right cns-decimal" oninput="onCreateQcInput('{{ $param['key'] }}')" />
+                                                    <input type="text" inputmode="decimal" name="bottom_{{ $param->code }}" id="create_bottom_{{ $param->code }}"
+                                                           class="text-black form-control text-right cns-decimal" style="font-size:0.8rem;" oninput="onCreateQcInput('{{ $param->code }}')" />
                                                 </td>
                                                 <td>
-                                                    <input type="text" id="create_avg_{{ $param['key'] }}" class="text-black form-control text-right font-weight-bold"
-                                                           readonly style="background-color:#f0f8ff;" placeholder="-" />
+                                                    <input type="text" id="create_avg_{{ $param->code }}" class="text-black form-control text-right font-weight-bold"
+                                                           readonly style="background-color:#f0f8ff;font-size:0.8rem;" placeholder="-" />
+                                                </td>
+                                                <td class="small text-muted" style="vertical-align:middle;font-size:0.8rem;">{{ $tolLabel }}</td>
+                                                <td style="vertical-align:middle;">
+                                                    <span id="create_qc_status_{{ $param->code }}" class="badge badge-light text-muted border cns-qc-param-status">-</span>
                                                 </td>
                                             </tr>
                                             @endforeach
                                         </tbody>
                                     </table>
                                 </div>
+
+                                @include('cns.inventory.partials.inbound-qc-decision', ['prefix' => 'create'])
                             </div>
                         </div>
                     </div>
@@ -193,10 +210,7 @@
 
 @include('cns.inventory.partials.tank-capacity-helper')
 <script>
-    var createInventoryQcParamKeys = [
-        'FFA_As_Palmitic', 'FFA_As_Oleic', 'Moisture', 'Impurities', 'Unsaponifiables', 'Sulphur',
-        'IV', 'Total_Chlorides', 'Phosphorus', 'Total_Metals'
-    ];
+    var createInventoryQcParamKeys = @json($qcParameters->pluck('code')->values());
 
     if (typeof window.populateCnsWarehouseSelect !== 'function') {
         window.populateCnsWarehouseSelect = function($sel, selectedVal) {
@@ -265,6 +279,9 @@
             $('#create_IMP').val('');
         }
         window.calcInventoryQcAverage(paramKey, 'create');
+        if (typeof window.cnsEvaluateInternalQc === 'function') {
+            window.cnsEvaluateInternalQc('create', true);
+        }
     }
 
     function getCreateTankCapacityParams() {
@@ -379,6 +396,9 @@
         }
         resetCreateQcFields();
         $('#create_mov_ffa, #create_mov_mc, #create_mov_imp, #create_Movement_FFA, #create_Movement_MC, #create_Movement_IMP').val('');
+        if (typeof window.cnsResetMovementQcDecision === 'function') {
+            window.cnsResetMovementQcDecision('create');
+        }
     }
 
     function prefillCreateFromMovement(d) {
@@ -428,6 +448,9 @@
         $('#create_Movement_FFA').val(d.FFA !== null && d.FFA !== undefined ? d.FFA : '');
         $('#create_Movement_MC').val(d.MC !== null && d.MC !== undefined ? d.MC : '');
         $('#create_Movement_IMP').val(d.IMP !== null && d.IMP !== undefined ? d.IMP : '');
+        if (typeof window.cnsResetMovementQcDecision === 'function') {
+            window.cnsResetMovementQcDecision('create');
+        }
 
         $('#movementFieldsWrapper').show();
         $('#btnSubmitUCO').prop('disabled', false);
@@ -495,6 +518,13 @@
         if (!form.Transaction_Date.value) {
             swal('Perhatian', 'Transaction Date wajib diisi', 'warning');
             return;
+        }
+        if (typeof window.cnsValidateMovementQcDecision === 'function') {
+            var movQcCheck = window.cnsValidateMovementQcDecision('create');
+            if (!movQcCheck.ok) {
+                swal('Perhatian', movQcCheck.message, 'warning');
+                return;
+            }
         }
 
         var overflowResult = window.cnsValidateAndCollectOverflow(

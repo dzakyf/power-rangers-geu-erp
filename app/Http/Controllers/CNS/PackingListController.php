@@ -5,6 +5,7 @@ namespace App\Http\Controllers\CNS;
 use App\Http\Controllers\Controller;
 use App\PackingList;
 use App\ShippingInstruction;
+use App\Services\NotificationService;
 use App\Support\DhtmlxGridPagination;
 use App\User;
 use App\VesselSchedule;
@@ -12,6 +13,7 @@ use App\VesselScheduleDtl;
 use App\VesselScheduleLog;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Mpdf\Mpdf;
 
 class PackingListController extends Controller
@@ -26,7 +28,7 @@ class PackingListController extends Controller
     public function indexPackingListXml(Request $request)
     {
         $query = PackingList::whereBetween('PL_Date', [$request->tgl1, $request->tgl2])
-            ->whereIn('Status', ["CREATED", "APPROVED"]);
+            ->whereIn('Status', ["CREATED", "APPROVED", "REJECTED"]);
 
         $colMap = [
             1 => 'Packing_List_No',
@@ -323,15 +325,27 @@ class PackingListController extends Controller
 
         $plno = "PL-GEU/EXP-BC/" . sprintf('%03d',$counter + 1) . "/" . $this->getRomawi(date("n")) . "/" . date("Y");
 
-        $fsis = ShippingInstruction::where("Status", "FINAL")->where("Final_SI_No", '!=', null)->get();
+        $usedFinalSiNos = PackingList::whereNotNull('Final_SI_No')
+            ->where('Final_SI_No', '!=', '')
+            ->pluck('Final_SI_No')
+            ->all();
+
+        $fsis = ShippingInstruction::where("Status", "FINAL")
+            ->whereNotNull("Final_SI_No")
+            ->where("Final_SI_No", '!=', '')
+            ->when(!empty($usedFinalSiNos), function ($query) use ($usedFinalSiNos) {
+                $query->whereNotIn('Final_SI_No', $usedFinalSiNos);
+            })
+            ->get();
 
         $companies = DB::table('supplier')->where("Status", "NORMAL")->where("Location", auth()->user()->Location)->get();
 
         $masProducts = DB::table('master_product_cns')->get();
 
         $users = User::where('Status', 'ACTIVE')->orderBy('Name')->get();
+        $approvers = function_exists('cns_eligible_approvers') ? cns_eligible_approvers() : collect();
 
-        return view('cns.export.pl-new', compact('plno','fsis', 'companies', 'masProducts', 'users'));
+        return view('cns.export.pl-new', compact('plno','fsis', 'companies', 'masProducts', 'users', 'approvers'));
     }
 
     public function newFinalPackingList(Request $request)
@@ -339,11 +353,22 @@ class PackingListController extends Controller
         $counter = PackingList::where('PL_Date', "LIKE", date("Y-m") . "%")->count();
         $plno = "PL-GEU/EXP-BC/" . sprintf('%03d', $counter + 1) . "/" . $this->getRomawi(date("n")) . "/" . date("Y");
 
+        $usedBcNos = PackingList::whereNotNull('BC_No')
+            ->where('BC_No', '!=', '')
+            ->pluck('BC_No')
+            ->all();
+
         $bcNumbers = VesselSchedule::selectRaw("DISTINCT COALESCE(NULLIF(BC_No, ''), NULLIF(Booking_No, ''), Order_No) as bc_no")
             ->whereRaw("COALESCE(NULLIF(BC_No, ''), NULLIF(Booking_No, ''), Order_No) IS NOT NULL")
             ->whereRaw("COALESCE(NULLIF(BC_No, ''), NULLIF(Booking_No, ''), Order_No) != ''")
             ->orderBy('bc_no')
             ->pluck('bc_no');
+
+        if (!empty($usedBcNos)) {
+            $bcNumbers = $bcNumbers->reject(function ($bcNo) use ($usedBcNos) {
+                return in_array($bcNo, $usedBcNos, true);
+            })->values();
+        }
 
         $selectedBcNo = (string) $request->query('bc_no', '');
         if ($selectedBcNo === '' && $request->filled('vs_id')) {
@@ -356,8 +381,9 @@ class PackingListController extends Controller
         $companies = DB::table('supplier')->where("Status", "NORMAL")->where("Location", auth()->user()->Location)->get();
         $masProducts = DB::table('master_product_cns')->get();
         $users = User::where('Status', 'ACTIVE')->orderBy('Name')->get();
+        $approvers = function_exists('cns_eligible_approvers') ? cns_eligible_approvers() : collect();
 
-        return view('cns.export.pl-final-new', compact('plno', 'bcNumbers', 'selectedBcNo', 'companies', 'masProducts', 'users'));
+        return view('cns.export.pl-final-new', compact('plno', 'bcNumbers', 'selectedBcNo', 'companies', 'masProducts', 'users', 'approvers'));
     }
 
     public function getStuffingByBc(Request $request)
@@ -387,6 +413,14 @@ class PackingListController extends Controller
 
         if ($isFinalByBc) {
             $bcNo = trim((string) $request->input('BC_No'));
+            if (PackingList::where('BC_No', $bcNo)->exists()) {
+                return response()->json([
+                    'status' => 'error',
+                    'error' => "Packing List untuk BC {$bcNo} sudah pernah dibuat.",
+                    'message' => "Packing List untuk BC {$bcNo} sudah pernah dibuat.",
+                ], 422);
+            }
+
             $bcData = $this->resolveStuffingDataByBc($bcNo);
             if ($bcData['schedules']->isEmpty()) {
                 return $request->expectsJson()
@@ -396,12 +430,20 @@ class PackingListController extends Controller
 
             $firstSchedule = $bcData['schedules']->first();
             $si = $bcData['si'];
+            $finalSiNo = trim((string) ($request->input('Final_SI_No') ?: ($si->Final_SI_No ?? '')));
+            if ($finalSiNo !== '' && PackingList::where('Final_SI_No', $finalSiNo)->exists()) {
+                return response()->json([
+                    'status' => 'error',
+                    'error' => "Final SI {$finalSiNo} sudah dipakai pada Packing List lain.",
+                    'message' => "Final SI {$finalSiNo} sudah dipakai pada Packing List lain.",
+                ], 422);
+            }
 
             $pl = new PackingList();
             $pl->Packing_List_No = $request->input('Packing_List_No');
             $pl->BC_No = $bcNo;
             $pl->Is_Final = 1;
-            $pl->Final_SI_No = $request->input('Final_SI_No') ?: ($si->Final_SI_No ?? null);
+            $pl->Final_SI_No = $finalSiNo !== '' ? $finalSiNo : null;
             $pl->SI_No = $si->SI_No ?? ($firstSchedule->SI_No ?? '');
             $pl->Order_No = $request->input('Order_No') ?: ($firstSchedule->Order_No ?? '');
             $pl->SI_Date = $si->SI_Date ?? ($request->input('PL_Date') ?: date('Y-m-d'));
@@ -457,19 +499,53 @@ class PackingListController extends Controller
                 VesselScheduleLog::create($vsLog);
             }
 
+            $this->sendPendingApprovalNotification($pl);
+
             return response("success");
         }
 
-        $shipment = ShippingInstruction::where("Final_SI_No", $request->Final_SI_No)->first();
+        $finalSiNo = trim((string) $request->input('Final_SI_No', ''));
+        if ($finalSiNo === '') {
+            return response()->json([
+                'status' => 'error',
+                'error' => 'Final SI No wajib dipilih.',
+                'message' => 'Final SI No wajib dipilih.',
+            ], 422);
+        }
+
+        if (PackingList::where('Final_SI_No', $finalSiNo)->exists()) {
+            return response()->json([
+                'status' => 'error',
+                'error' => "Final SI {$finalSiNo} sudah dipakai pada Packing List lain.",
+                'message' => "Final SI {$finalSiNo} sudah dipakai pada Packing List lain.",
+            ], 422);
+        }
+
+        $bcNo = trim((string) $request->input('BC_No', ''));
+        if ($bcNo !== '' && PackingList::where('BC_No', $bcNo)->exists()) {
+            return response()->json([
+                'status' => 'error',
+                'error' => "Packing List untuk BC {$bcNo} sudah pernah dibuat.",
+                'message' => "Packing List untuk BC {$bcNo} sudah pernah dibuat.",
+            ], 422);
+        }
+
+        $shipment = ShippingInstruction::where("Final_SI_No", $finalSiNo)->first();
 
         if (!$shipment) {
-            echo "error";
-            exit;
+            return response()->json([
+                'status' => 'error',
+                'error' => 'Shipping Instructions not found',
+                'message' => 'Shipping Instructions not found',
+            ], 404);
         }
 
         $pl = new PackingList();
         $pl->Packing_List_No = $request->input('Packing_List_No');
-        $pl->Final_SI_No = $request->input('Final_SI_No');
+        $pl->Final_SI_No = $finalSiNo;
+        if ($bcNo !== '') {
+            $pl->BC_No = $bcNo;
+        }
         $pl->SI_No = $shipment->SI_No;
         $pl->Order_No = $shipment->Order_No;
         $pl->SI_Date = $shipment->SI_Date;
@@ -503,25 +579,54 @@ class PackingListController extends Controller
         $pl->save();
 
         $vs = VesselSchedule::where("Order_No", $shipment->Order_No)->first();
-        $vsd = VesselScheduleDtl::active()->where('Task_ID', $vs->Task_ID)
-            ->get()
-            ->map(function ($item) {
-                return $item->Container . ' (' . $item->Seal . ')';
-            })
-            ->implode(', ');
-            
-        $vs = json_decode(json_encode($vs), true);
-        $vs['Last_ID'] = $vs['id'];
-        unset($vs['id']);
-        $vs['Container'] = $vsd;
+        if ($vs) {
+            $vsd = VesselScheduleDtl::active()->where('Task_ID', $vs->Task_ID)
+                ->get()
+                ->map(function ($item) {
+                    return $item->Container . ' (' . $item->Seal . ')';
+                })
+                ->implode(', ');
 
-        $vs['Action_By'] = auth()->user()->username;
-        $vs['Action_Date'] = now();
-        $vs['Action_Status'] = "CREATE PACKING LIST WITH NO: " . $request->input('Packing_List_No');
+            $vs = json_decode(json_encode($vs), true);
+            $vs['Last_ID'] = $vs['id'];
+            unset($vs['id']);
+            $vs['Container'] = $vsd;
 
-        VesselScheduleLog::create($vs);
+            $vs['Action_By'] = auth()->user()->username;
+            $vs['Action_Date'] = now();
+            $vs['Action_Status'] = "CREATE PACKING LIST WITH NO: " . $request->input('Packing_List_No');
 
-        echo "success";
+            VesselScheduleLog::create($vs);
+        }
+
+        $this->sendPendingApprovalNotification($pl);
+
+        return response("success");
+    }
+
+    private function sendPendingApprovalNotification(PackingList $pl): void
+    {
+        if (empty($pl->approved_by)) {
+            return;
+        }
+
+        $user = auth()->user();
+        try {
+            app(NotificationService::class)->notifyPendingApproval(
+                'Packing List',
+                (string) ($pl->Packing_List_No ?? ''),
+                (int) $pl->approved_by,
+                $user ? (int) $user->id : null,
+                $user ? (string) ($user->Name ?: $user->username) : 'System',
+                url('cns-export-packing-list')
+            );
+        } catch (\Throwable $e) {
+            Log::warning('Failed to send Packing List pending-approval notification', [
+                'packing_list_no' => $pl->Packing_List_No,
+                'approver_id' => $pl->approved_by,
+                'error' => $e->getMessage(),
+            ]);
+        }
     }
 
     public function getSI(Request $request)
@@ -542,13 +647,27 @@ class PackingListController extends Controller
 
         $plno = "PL-GEU/EXP-BC/" . sprintf('%03d',$counter + 1) . "/" . $this->getRomawi(date("n")) . "/" . date("Y");
 
-        $fsis = ShippingInstruction::where("Status", "FINAL")->where("Final_SI_No", '!=', null)->get();
+        $pl = PackingList::where("ID", $request->Task)->first();
+
+        $usedFinalSiNos = PackingList::whereNotNull('Final_SI_No')
+            ->where('Final_SI_No', '!=', '')
+            ->when($pl, function ($query) use ($pl) {
+                $query->where('id', '!=', $pl->id);
+            })
+            ->pluck('Final_SI_No')
+            ->all();
+
+        $fsis = ShippingInstruction::where("Status", "FINAL")
+            ->whereNotNull("Final_SI_No")
+            ->where("Final_SI_No", '!=', '')
+            ->when(!empty($usedFinalSiNos), function ($query) use ($usedFinalSiNos) {
+                $query->whereNotIn('Final_SI_No', $usedFinalSiNos);
+            })
+            ->get();
 
         $companies = DB::table('supplier')->where("Status", "NORMAL")->where("Location", auth()->user()->Location)->get();
 
         $masProducts = DB::table('master_product_cns')->get();
-
-        $pl = PackingList::where("ID", $request->Task)->first();
 
         $selectedSi = null;
         $containers = collect();
@@ -590,7 +709,28 @@ class PackingListController extends Controller
             return response()->json(['error' => 'Packing List not found'], 404);
         }
 
-        $pl->Final_SI_No = $request->input('Final_SI_No', $pl->Final_SI_No);
+        $finalSiNo = trim((string) $request->input('Final_SI_No', $pl->Final_SI_No ?? ''));
+        if ($finalSiNo !== '' && PackingList::where('Final_SI_No', $finalSiNo)->where('id', '!=', $pl->id)->exists()) {
+            return response()->json([
+                'status' => 'error',
+                'message' => "Final SI {$finalSiNo} sudah dipakai pada Packing List lain.",
+            ], 422);
+        }
+
+        $bcNo = trim((string) $request->input('BC_No', $pl->BC_No ?? ''));
+        if ($bcNo !== '' && PackingList::where('BC_No', $bcNo)->where('id', '!=', $pl->id)->exists()) {
+            return response()->json([
+                'status' => 'error',
+                'message' => "BC {$bcNo} sudah dipakai pada Packing List lain.",
+            ], 422);
+        }
+
+        if ($request->has('Final_SI_No')) {
+            $pl->Final_SI_No = $finalSiNo !== '' ? $finalSiNo : null;
+        }
+        if ($request->filled('BC_No')) {
+            $pl->BC_No = $bcNo;
+        }
         $pl->Order_No = $request->input('Order_No', $pl->Order_No);
         $pl->PL_Date = $request->input('PL_Date', $pl->PL_Date);
         if ($request->filled('Qty1') && $request->filled('Qty2')) {
@@ -629,6 +769,9 @@ class PackingListController extends Controller
         }
         if ($request->has('approved_by')) {
             $pl->approved_by = $request->input('approved_by');
+        }
+        if ($pl->Status === 'REJECTED') {
+            $pl->Status = 'CREATED';
         }
         $pl->Updated_Date = now();
         $pl->Updated_By = auth()->user()->username;

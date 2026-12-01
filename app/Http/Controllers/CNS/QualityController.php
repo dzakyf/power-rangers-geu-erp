@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\CNS;
 
 use App\Http\Controllers\Controller;
+use App\Services\CNS\QcParameterService;
 use App\Support\DhtmlxGridPagination;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
@@ -20,44 +21,51 @@ class QualityController extends Controller
         $this->now = Carbon::now();
     }
 
+    protected function qcParams(): QcParameterService
+    {
+        return app(QcParameterService::class);
+    }
+
     public function externalIndexPage()
     {
-        $category = 'EXTERNAL';
-        $contracts = $this->getContracts();
-        $tanks = $this->getTanks();
-        $bookings = $this->getBookingsList();
-
-        return view('cns.quality.index', compact('contracts', 'category', 'tanks', 'bookings'));
+        return view('cns.quality.index', $this->buildPageViewData('EXTERNAL'));
     }
 
     public function internalIndexPage()
     {
-        $category = 'INTERNAL';
-        $contracts = $this->getContracts();
-        $tanks = $this->getTanks();
-        $bookings = $this->getBookingsList();
-
-        return view('cns.quality.index', compact('contracts', 'category', 'tanks', 'bookings'));
+        return view('cns.quality.index', $this->buildPageViewData('INTERNAL'));
     }
 
     public function qualityControlIndexPage()
     {
-        $category = 'ALL';
-        $contracts = $this->getContracts();
-        $tanks = $this->getTanks();
-        $bookings = $this->getBookingsList();
-
-        return view('cns.quality.index', compact('contracts', 'category', 'tanks', 'bookings'));
+        return view('cns.quality.index', $this->buildPageViewData('ALL'));
     }
 
     public function insertQualityControlPage()
     {
+        $category = request()->query('category', 'EXTERNAL');
+
+        return view('cns.quality.create', $this->buildPageViewData($category));
+    }
+
+    private function buildPageViewData(string $category): array
+    {
         $contracts = $this->getContracts();
         $tanks = $this->getTanks();
         $bookings = $this->getBookingsList();
-        $category = request()->query('category', 'EXTERNAL');
+        $activeParameters = $this->qcParams()->getActiveParameters();
+        $allParameters = $this->qcParams()->getAllParameters();
+        $qcGridConfig = $this->qcParams()->buildQualityGridConfig($activeParameters);
 
-        return view('cns.quality.create', compact('contracts', 'category', 'tanks', 'bookings'));
+        return compact(
+            'contracts',
+            'category',
+            'tanks',
+            'bookings',
+            'activeParameters',
+            'allParameters',
+            'qcGridConfig'
+        );
     }
 
     public function bookings(Request $request)
@@ -198,89 +206,6 @@ class QualityController extends Controller
         return "filevendor/{$year}/{$month}/{$filename}";
     }
 
-    private function saveQualityDetails(int $headerId, Request $r, string $qcType): void
-    {
-        $paramKeys = [
-            'FFA_As_Palmitic', 'FFA_As_Oleic', 'Moisture', 'Impurities',
-            'Unsaponifiables', 'Sulphur', 'IV', 'Total_Chlorides',
-            'Phosphorus', 'Total_Metals',
-        ];
-
-        if ($qcType === 'SURVEYOR') {
-            $avgPayload = ['updated_at' => $this->now];
-            foreach ($paramKeys as $pk) {
-                $raw = $r->filled("avg_{$pk}") ? trim((string) $r->input("avg_{$pk}")) : '';
-                if ($raw === '' || $raw === '-') {
-                    $avgPayload[$pk] = null;
-                } else {
-                    $cleaned = str_replace(',', '', $raw);
-                    $avgPayload[$pk] = is_numeric($cleaned) ? round((float) $cleaned, 2) : null;
-                }
-            }
-
-            DB::table('cns_quality_control_details')->updateOrInsert(
-                [
-                    'Quality_Control_ID' => $headerId,
-                    'Sample_Level'       => 'AVERAGE',
-                ],
-                array_merge($avgPayload, [
-                    'created_at' => $this->now,
-                ])
-            );
-
-            return;
-        }
-
-        $levelsMap = ['top' => 'TOP', 'middle' => 'MIDDLE', 'bottom' => 'BOTTOM'];
-        $paramVals = array_fill_keys($paramKeys, []);
-
-        foreach ($levelsMap as $prefix => $level) {
-            $detailPayload = ['updated_at' => $this->now];
-
-            foreach ($paramKeys as $pk) {
-                $fld = "{$prefix}_{$pk}";
-                $val = $r->filled($fld) ? $r->input($fld) : null;
-                if ($pk === 'Moisture' && $val === null && $r->filled("{$prefix}_MC")) {
-                    $val = $r->input("{$prefix}_MC");
-                }
-                if ($pk === 'Impurities' && $val === null && $r->filled("{$prefix}_IMP")) {
-                    $val = $r->input("{$prefix}_IMP");
-                }
-                $detailPayload[$pk] = $val;
-                if ($val !== null && $val !== '') {
-                    $paramVals[$pk][] = (float) $val;
-                }
-            }
-
-            DB::table('cns_quality_control_details')->updateOrInsert(
-                [
-                    'Quality_Control_ID' => $headerId,
-                    'Sample_Level'       => $level,
-                ],
-                array_merge($detailPayload, [
-                    'created_at' => $this->now,
-                ])
-            );
-        }
-
-        $avgPayload = ['updated_at' => $this->now];
-        foreach ($paramKeys as $pk) {
-            $avgPayload[$pk] = count($paramVals[$pk]) > 0
-                ? round(array_sum($paramVals[$pk]) / count($paramVals[$pk]), 2)
-                : null;
-        }
-
-        DB::table('cns_quality_control_details')->updateOrInsert(
-            [
-                'Quality_Control_ID' => $headerId,
-                'Sample_Level'       => 'AVERAGE',
-            ],
-            array_merge($avgPayload, [
-                'created_at' => $this->now,
-            ])
-        );
-    }
-
     public function insertQualityControl(Request $r)
     {
         $date = Carbon::parse($r->Created_At ?? $this->now)->toDateString();
@@ -302,6 +227,12 @@ class QualityController extends Controller
             }
             $bookingId = $surveyor['bookingId'];
             $contractId = $surveyor['contractId'];
+        }
+
+        $activeParameters = $this->qcParams()->getActiveParameters();
+        $validationError = $this->qcParams()->validateSubmission($r, $qcType, $activeParameters, true);
+        if ($validationError !== null) {
+            return response()->json(['status' => 'error', 'message' => $validationError], 422);
         }
 
         $kodeQc = $r->input('Kode_QC');
@@ -326,15 +257,16 @@ class QualityController extends Controller
         }
 
         $attachmentPath = $this->storeAttachment($r);
+        $cmp = $this->qcParams()->extractMethodsAndComparisons($r, $qcType, $activeParameters);
 
-        $qcMethod = ($qcType === 'SURVEYOR' && $r->filled('QC_Method')) ? trim((string) $r->input('QC_Method')) : null;
-
-        DB::transaction(function () use ($r, $date, $qcType, $qcCategory, $contractId, $bookingId, $tankId, $kodeQc, $attachmentPath, $qcMethod) {
+        DB::transaction(function () use ($r, $date, $qcType, $qcCategory, $contractId, $bookingId, $tankId, $kodeQc, $attachmentPath, $cmp) {
             $headerPayload = [
                 'Inspection_Date' => $date,
                 'QC_Type'         => $qcType,
                 'QC_Category'     => $qcCategory,
-                'QC_Method'       => $qcMethod,
+                'QC_Methods'      => $cmp['methods_json'],
+                'QC_Diffs'        => $cmp['diffs_json'],
+                'QC_Deviations'   => $cmp['deviations_json'],
                 'Contract_ID'     => $contractId,
                 'Booking_ID'      => $bookingId,
                 'Tank_ID'         => $tankId,
@@ -363,7 +295,7 @@ class QualityController extends Controller
                 ]));
             }
 
-            $this->saveQualityDetails((int) $headerId, $r, $qcType);
+            $this->qcParams()->saveHeaderParameters((int) $headerId, $r, $qcType, $this->now, true);
         });
 
         return response()->json(['status' => 'success', 'message' => 'Berhasil melakukan input']);
@@ -390,12 +322,24 @@ class QualityController extends Controller
         if ($r->has('filters') && is_array($r->query('filters'))) {
             foreach ($r->query('filters') as $colIdx => $val) {
                 $val = trim((string) $val);
-                if ($val === '') continue;
-                if ($colIdx == 1) $query->where('qc.Kode_QC', 'like', "%{$val}%");
-                if ($colIdx == 2) $query->whereDate('qc.Inspection_Date', $val);
-                if ($colIdx == 3) $query->where('qc.QC_Type', $val);
-                if ($colIdx == 4) $query->where('qc.QC_Category', $val);
-                if ($colIdx == 5) $query->where('qc.SOURCE', 'like', "%{$val}%");
+                if ($val === '') {
+                    continue;
+                }
+                if ($colIdx == 1) {
+                    $query->where('qc.Kode_QC', 'like', "%{$val}%");
+                }
+                if ($colIdx == 2) {
+                    $query->whereDate('qc.Inspection_Date', $val);
+                }
+                if ($colIdx == 3) {
+                    $query->where('qc.QC_Type', $val);
+                }
+                if ($colIdx == 4) {
+                    $query->where('qc.QC_Category', $val);
+                }
+                if ($colIdx == 5) {
+                    $query->where('qc.SOURCE', 'like', "%{$val}%");
+                }
             }
         }
 
@@ -408,7 +352,7 @@ class QualityController extends Controller
         ];
 
         $paginated = DhtmlxGridPagination::paginateQuery($query, $r, [
-            'col_map' => $colMap,
+            'col_map'           => $colMap,
             'default_page_size' => 25,
         ]);
 
@@ -417,98 +361,147 @@ class QualityController extends Controller
         $posStart = $paginated['posStart'];
 
         $headerIds = $headers->pluck('id')->all();
-        $details = DB::table('cns_quality_control_details')
-            ->whereIn('Quality_Control_ID', $headerIds)
-            ->get()
-            ->groupBy('Quality_Control_ID');
+        $qcService = $this->qcParams();
+        $activeParams = $qcService->getActiveParameters();
+        $allParamsByCode = $qcService->getAllParameters()->keyBy('code');
+        $activeCodeSet = array_fill_keys($activeParams->pluck('code')->map(function ($code) {
+            return (string) $code;
+        })->all(), true);
+
+        $valuesByHeader = $qcService->loadValuesByHeaderIds($headerIds, $headers->keyBy('id')->all());
 
         $xml = new SimpleXMLElement("<rows total_count=\"{$total}\" pos=\"{$posStart}\"/>");
         $counter = $posStart + 1;
 
         foreach ($headers as $header) {
-            $dtl = $details->get($header->id, collect())->keyBy('Sample_Level');
-            $top    = $dtl->get('TOP');
-            $middle = $dtl->get('MIDDLE');
-            $bottom = $dtl->get('BOTTOM');
-            $avg    = $dtl->get('AVERAGE');
+            $hid = (int) $header->id;
+            $rowData = $valuesByHeader[$hid] ?? [
+                'levels'     => [],
+                'methods'    => [],
+                'diffs'      => [],
+                'deviations' => [],
+            ];
+            $levels = $rowData['levels'] ?? [];
 
             $attachmentLink = $header->Attachment_Path ? $r->root() . '/' . $header->Attachment_Path : null;
 
             $item = $xml->addChild('row');
             $item->addAttribute('id', (string) $header->id);
 
-            // 0: Counter, 1: Kode QC, 2: Tanggal, 3: Jenis QC, 4: Lab
-            $item->addChild('cell', $counter);
-            $item->addChild('cell', $header->Kode_QC ?? '-');
-            $item->addChild('cell', $header->Inspection_Date ? Carbon::parse($header->Inspection_Date)->format('d-M-Y') : '-');
-            $item->addChild('cell', $header->QC_Type);
-            $item->addChild('cell', $header->QC_Category);
-            $item->addChild('cell', $header->SOURCE);
+            // 0..5: Leading columns
+            $this->addXmlCell($item, $counter);
+            $this->addXmlCell($item, $header->Kode_QC ?? '-');
+            $this->addXmlCell($item, $header->Inspection_Date ? Carbon::parse($header->Inspection_Date)->format('d-M-Y') : '-');
+            $this->addXmlCell($item, $header->QC_Type);
+            $this->addXmlCell($item, $header->QC_Category);
+            $this->addXmlCell($item, $header->SOURCE ?? null);
 
-            $fmtQc = function ($v, $suffix = '') {
-                return ($v !== null && $v !== '') ? number_format((float) $v, 2, '.', ',') . $suffix : null;
-            };
+            // Dynamic parameter columns across TOP, MIDDLE, BOTTOM, AVERAGE
+            foreach (['TOP', 'MIDDLE', 'BOTTOM', 'AVERAGE'] as $sampleLevel) {
+                $levelMap = $levels[$sampleLevel] ?? [];
+                foreach ($activeParams as $param) {
+                    $code = (string) $param->code;
+                    $val = array_key_exists($code, $levelMap) ? $levelMap[$code] : null;
+                    $this->addXmlCell($item, $qcService->formatGridValue($val, (string) $param->unit));
+                }
+            }
 
-            // TOP (6..15)
-            $item->addChild('cell', $top ? $fmtQc($top->FFA_As_Palmitic)  : null);
-            $item->addChild('cell', $top ? $fmtQc($top->FFA_As_Oleic)     : null);
-            $item->addChild('cell', $top ? $fmtQc($top->Moisture, '%')    : null);
-            $item->addChild('cell', $top ? $fmtQc($top->Impurities, '%')  : null);
-            $item->addChild('cell', $top ? $fmtQc($top->Unsaponifiables, '%') : null);
-            $item->addChild('cell', $top ? $fmtQc($top->Sulphur)          : null);
-            $item->addChild('cell', $top ? $fmtQc($top->IV)               : null);
-            $item->addChild('cell', $top ? $fmtQc($top->Total_Chlorides)  : null);
-            $item->addChild('cell', $top ? $fmtQc($top->Phosphorus)       : null);
-            $item->addChild('cell', $top ? $fmtQc($top->Total_Metals)     : null);
+            // Merge EAV methods/diffs/deviations with header JSON fallback
+            $mergedMethods = array_merge(
+                $this->decodeJsonMap($header->QC_Methods ?? null),
+                $rowData['methods'] ?? []
+            );
+            $mergedDiffs = array_merge(
+                $this->decodeJsonMap($header->QC_Diffs ?? null),
+                $rowData['diffs'] ?? []
+            );
+            $mergedDeviations = array_merge(
+                $this->decodeJsonMap($header->QC_Deviations ?? null),
+                $rowData['deviations'] ?? []
+            );
+            $internalValues = $levels['INTERNAL'] ?? [];
 
-            // MIDDLE (16..25)
-            $item->addChild('cell', $middle ? $fmtQc($middle->FFA_As_Palmitic)  : null);
-            $item->addChild('cell', $middle ? $fmtQc($middle->FFA_As_Oleic)     : null);
-            $item->addChild('cell', $middle ? $fmtQc($middle->Moisture, '%')    : null);
-            $item->addChild('cell', $middle ? $fmtQc($middle->Impurities, '%')  : null);
-            $item->addChild('cell', $middle ? $fmtQc($middle->Unsaponifiables, '%') : null);
-            $item->addChild('cell', $middle ? $fmtQc($middle->Sulphur)          : null);
-            $item->addChild('cell', $middle ? $fmtQc($middle->IV)               : null);
-            $item->addChild('cell', $middle ? $fmtQc($middle->Total_Chlorides)  : null);
-            $item->addChild('cell', $middle ? $fmtQc($middle->Phosphorus)       : null);
-            $item->addChild('cell', $middle ? $fmtQc($middle->Total_Metals)     : null);
+            // Collect inactive parameter metadata present on this historical QC record
+            $inactiveMeta = [];
+            $recordedCodes = [];
+            foreach (['TOP', 'MIDDLE', 'BOTTOM', 'AVERAGE', 'INTERNAL'] as $lvlKey) {
+                foreach (array_keys($levels[$lvlKey] ?? []) as $code) {
+                    $recordedCodes[(string) $code] = true;
+                }
+            }
+            foreach (array_keys($mergedMethods) as $code) {
+                $recordedCodes[(string) $code] = true;
+            }
+            foreach (array_keys($mergedDiffs) as $code) {
+                $recordedCodes[(string) $code] = true;
+            }
+            foreach (array_keys($mergedDeviations) as $code) {
+                $recordedCodes[(string) $code] = true;
+            }
 
-            // BOTTOM (26..35)
-            $item->addChild('cell', $bottom ? $fmtQc($bottom->FFA_As_Palmitic)  : null);
-            $item->addChild('cell', $bottom ? $fmtQc($bottom->FFA_As_Oleic)     : null);
-            $item->addChild('cell', $bottom ? $fmtQc($bottom->Moisture, '%')    : null);
-            $item->addChild('cell', $bottom ? $fmtQc($bottom->Impurities, '%')  : null);
-            $item->addChild('cell', $bottom ? $fmtQc($bottom->Unsaponifiables, '%') : null);
-            $item->addChild('cell', $bottom ? $fmtQc($bottom->Sulphur)          : null);
-            $item->addChild('cell', $bottom ? $fmtQc($bottom->IV)               : null);
-            $item->addChild('cell', $bottom ? $fmtQc($bottom->Total_Chlorides)  : null);
-            $item->addChild('cell', $bottom ? $fmtQc($bottom->Phosphorus)       : null);
-            $item->addChild('cell', $bottom ? $fmtQc($bottom->Total_Metals)     : null);
+            foreach (array_keys($recordedCodes) as $code) {
+                if (isset($activeCodeSet[$code])) {
+                    continue;
+                }
+                $paramDef = $allParamsByCode->get($code);
+                $inactiveMeta[$code] = [
+                    'code'           => $code,
+                    'name'           => $paramDef ? (string) $paramDef->name : $code,
+                    'grid_label'     => $paramDef ? (string) $paramDef->grid_label : $code,
+                    'unit'           => $paramDef ? (string) $paramDef->unit : '',
+                    'default_method' => $paramDef ? $paramDef->default_method : null,
+                    'sort_order'     => $paramDef ? (int) $paramDef->sort_order : 9999,
+                    'is_active'      => false,
+                ];
+            }
 
-            // AVERAGE (36..45)
-            $item->addChild('cell', $avg ? $fmtQc($avg->FFA_As_Palmitic)  : null);
-            $item->addChild('cell', $avg ? $fmtQc($avg->FFA_As_Oleic)     : null);
-            $item->addChild('cell', $avg ? $fmtQc($avg->Moisture, '%')    : null);
-            $item->addChild('cell', $avg ? $fmtQc($avg->Impurities, '%')  : null);
-            $item->addChild('cell', $avg ? $fmtQc($avg->Unsaponifiables, '%') : null);
-            $item->addChild('cell', $avg ? $fmtQc($avg->Sulphur)          : null);
-            $item->addChild('cell', $avg ? $fmtQc($avg->IV)               : null);
-            $item->addChild('cell', $avg ? $fmtQc($avg->Total_Chlorides)  : null);
-            $item->addChild('cell', $avg ? $fmtQc($avg->Phosphorus)       : null);
-            $item->addChild('cell', $avg ? $fmtQc($avg->Total_Metals)     : null);
+            $paramValuesPayload = [
+                'levels' => [
+                    'TOP'      => (object) ($levels['TOP'] ?? []),
+                    'MIDDLE'   => (object) ($levels['MIDDLE'] ?? []),
+                    'BOTTOM'   => (object) ($levels['BOTTOM'] ?? []),
+                    'AVERAGE'  => (object) ($levels['AVERAGE'] ?? []),
+                    'INTERNAL' => (object) $internalValues,
+                ],
+                'methods'       => (object) $mergedMethods,
+                'diffs'         => (object) $mergedDiffs,
+                'deviations'    => (object) $mergedDeviations,
+                'inactive_meta' => (object) $inactiveMeta,
+            ];
 
-            // 46: Attachment, 47: Contract_ID, 48: Booking_ID, 49: QC_Category, 50: Tank_ID, 51: QC_Method
-            $item->addChild('cell', $attachmentLink);
-            $item->addChild('cell', $header->Contract_ID);
-            $item->addChild('cell', $header->Booking_ID);
-            $item->addChild('cell', $header->QC_Category);
-            $item->addChild('cell', $header->Tank_ID ?? null);
-            $item->addChild('cell', $header->QC_Method ?? '');
+            // Trailing cells in exact buildQualityGridConfig order
+            $this->addXmlCell($item, $attachmentLink);
+            $this->addXmlCell($item, $header->Contract_ID ?? null);
+            $this->addXmlCell($item, $header->Booking_ID ?? null);
+            $this->addXmlCell($item, $header->QC_Category);
+            $this->addXmlCell($item, $header->Tank_ID ?? null);
+            $this->addXmlCell($item, !empty($mergedMethods) ? json_encode($mergedMethods) : '');
+            $this->addXmlCell($item, !empty($internalValues) ? json_encode($internalValues) : '');
+            $this->addXmlCell($item, json_encode($paramValuesPayload));
 
             $counter++;
         }
 
         return response($xml->asXML(), 200)->header('Content-Type', 'application/xml');
+    }
+
+    private function addXmlCell(SimpleXMLElement $row, $value): void
+    {
+        $cell = $row->addChild('cell');
+        $cell[0] = $value === null ? '' : (string) $value;
+    }
+
+    private function decodeJsonMap($raw): array
+    {
+        if (is_array($raw)) {
+            return $raw;
+        }
+        if ($raw === null || trim((string) $raw) === '') {
+            return [];
+        }
+        $decoded = json_decode((string) $raw, true);
+
+        return is_array($decoded) ? $decoded : [];
     }
 
     public function editQualityControl(Request $r)
@@ -541,13 +534,30 @@ class QualityController extends Controller
             $surveyorContractId = $surveyor['contractId'];
         }
 
-        $attachmentPath = $this->storeAttachment($r);
+        $activeParameters = $this->qcParams()->getActiveParameters();
+        $allParameters = $this->qcParams()->getAllParameters();
+        $validationError = $this->qcParams()->validateSubmission(
+            $r,
+            $qcType,
+            $activeParameters,
+            $qcType === 'SURVEYOR',
+            $allParameters
+        );
+        if ($validationError !== null) {
+            return response()->json(['status' => 'error', 'message' => $validationError], 422);
+        }
 
-        DB::transaction(function () use ($r, $header, $headerId, $qcType, $tankId, $surveyorContractId, $surveyorBookingId, $attachmentPath) {
+        $attachmentPath = $this->storeAttachment($r);
+        $cmp = $this->qcParams()->extractMethodsAndComparisons($r, $qcType, $allParameters);
+
+        DB::transaction(function () use ($r, $headerId, $qcType, $tankId, $surveyorContractId, $surveyorBookingId, $attachmentPath, $cmp) {
             $headerUpdate = [
-                'QC_Type'    => $qcType,
-                'Tank_ID'    => $tankId,
-                'updated_at' => $this->now,
+                'QC_Type'       => $qcType,
+                'Tank_ID'       => $tankId,
+                'QC_Methods'    => $cmp['methods_json'],
+                'QC_Diffs'      => $cmp['diffs_json'],
+                'QC_Deviations' => $cmp['deviations_json'],
+                'updated_at'    => $this->now,
             ];
             if ($qcType === 'SURVEYOR') {
                 $headerUpdate['QC_Category'] = 'EXTERNAL';
@@ -560,23 +570,13 @@ class QualityController extends Controller
                 $headerUpdate['Contract_ID'] = null;
                 $headerUpdate['Booking_ID'] = null;
             }
-            $headerUpdate['QC_Method'] = ($qcType === 'SURVEYOR' && $r->filled('QC_Method'))
-                ? trim((string) $r->input('QC_Method'))
-                : null;
             if ($attachmentPath) {
                 $headerUpdate['Attachment_Path'] = $attachmentPath;
             }
 
             DB::table('cns_quality_controls')->where('id', $headerId)->update($headerUpdate);
 
-            if ($qcType === 'SURVEYOR' && strtoupper((string) ($header->QC_Type ?? '')) !== 'SURVEYOR') {
-                DB::table('cns_quality_control_details')
-                    ->where('Quality_Control_ID', $headerId)
-                    ->whereIn('Sample_Level', ['TOP', 'MIDDLE', 'BOTTOM'])
-                    ->delete();
-            }
-
-            $this->saveQualityDetails((int) $headerId, $r, $qcType);
+            $this->qcParams()->saveHeaderParameters((int) $headerId, $r, $qcType, $this->now, true);
         });
 
         return response()->json(['status' => 'success']);
@@ -624,19 +624,7 @@ class QualityController extends Controller
 
         $header = $query->first();
 
-        $top = null;
-        $middle = null;
-        $bottom = null;
-
         if ($header) {
-            $details = DB::table('cns_quality_control_details')
-                ->where('Quality_Control_ID', $header->id)
-                ->get()
-                ->keyBy('Sample_Level');
-
-            $top = $details->get('TOP');
-            $middle = $details->get('MIDDLE');
-            $bottom = $details->get('BOTTOM');
             $codeVal = $header->Kode_QC ?? '-';
             $qcType = $header->QC_Type;
             $qcCategory = $header->QC_Category;
@@ -645,55 +633,24 @@ class QualityController extends Controller
             $codeVal = '-';
         }
 
+        $docxMap = $this->qcParams()->mapForDocx($header ? (int) $header->id : 0);
+
         $templateFile = ($qcType === 'OUTBOUND' && file_exists(public_path('template-form-qc-outbound.docx')))
             ? public_path('template-form-qc-outbound.docx')
             : public_path('template-form-qc.docx');
 
         $template = new \PhpOffice\PhpWord\TemplateProcessor($templateFile);
 
-        $template->setValue('code',                  $codeVal);
-        $template->setValue('inspection_date',        Carbon::parse($date)->format('d F Y'));
-        $template->setValue('inspection_date ',       Carbon::parse($date)->format('d F Y'));
-        $template->setValue('inspector',              $r->input('inspector', '-'));
-        $template->setValue('qc_type',                $qcType);
-        $template->setValue('qc_category',            $qcCategory);
+        $template->setValue('code',            $codeVal);
+        $template->setValue('inspection_date', Carbon::parse($date)->format('d F Y'));
+        $template->setValue('inspection_date ', Carbon::parse($date)->format('d F Y'));
+        $template->setValue('inspector',       $r->input('inspector', '-'));
+        $template->setValue('qc_type',         $qcType);
+        $template->setValue('qc_category',     $qcCategory);
 
-        $template->setValue('ffa_top_palmitic',       $top    ? $top->FFA_As_Palmitic    : '-');
-        $template->setValue('ffa_top_oleic',          $top    ? $top->FFA_As_Oleic       : '-');
-        $template->setValue('ffa_top_moisture',       ($top && $top->Moisture !== null) ? $top->Moisture : '-');
-        $template->setValue('ffa_top_impurities',     ($top && $top->Impurities !== null) ? $top->Impurities : '-');
-        $template->setValue('ffa_top_impurities ',    ($top && $top->Impurities !== null) ? $top->Impurities : '-');
-        $template->setValue('miu_top',                '-');
-
-        $template->setValue('ffa_mid_palmitic',       $middle ? $middle->FFA_As_Palmitic : '-');
-        $template->setValue('ffa_mid_oleic',          $middle ? $middle->FFA_As_Oleic    : '-');
-        $template->setValue('ffa_mid_moisture',       ($middle && $middle->Moisture !== null) ? $middle->Moisture : '-');
-        $template->setValue('ffa_mid_impurities',     ($middle && $middle->Impurities !== null) ? $middle->Impurities : '-');
-        $template->setValue('miu_mid',                '-');
-
-        $template->setValue('ffa_bot_palmitic',       $bottom ? $bottom->FFA_As_Palmitic : '-');
-        $template->setValue('ffa_bot_oleic',          $bottom ? $bottom->FFA_As_Oleic    : '-');
-        $template->setValue('ffa_bot_moisture',       ($bottom && $bottom->Moisture !== null) ? $bottom->Moisture : '-');
-        $template->setValue('ffa_bot _impurities',    ($bottom && $bottom->Impurities !== null) ? $bottom->Impurities : '-');
-        $template->setValue('miu_bot',                '-');
-
-        $template->setValue('iv_top',                 $top    ? ($top->IV ?? '-') : '-');
-        $template->setValue('sulphur_top',            $top    ? ($top->Sulphur ?? '-') : '-');
-        $template->setValue('phosphorus_top',         $top    ? ($top->Phosphorus ?? '-') : '-');
-        $template->setValue('chlorides_top',          $top    ? ($top->Total_Chlorides ?? '-') : '-');
-        $template->setValue('metals_top',             $top    ? ($top->Total_Metals ?? '-') : '-');
-
-        $template->setValue('iv_mid',                 $middle ? ($middle->IV ?? '-') : '-');
-        $template->setValue('sulphur_mid',            $middle ? ($middle->Sulphur ?? '-') : '-');
-        $template->setValue('phosphorus_mid',         $middle ? ($middle->Phosphorus ?? '-') : '-');
-        $template->setValue('chlorides_mid',          $middle ? ($middle->Total_Chlorides ?? '-') : '-');
-        $template->setValue('metals_mid',             $middle ? ($middle->Total_Metals ?? '-') : '-');
-
-        $template->setValue('iv_bot',                 $bottom ? ($bottom->IV ?? '-') : '-');
-        $template->setValue('sulphur_bot',            $bottom ? ($bottom->Sulphur ?? '-') : '-');
-        $template->setValue('phosphorus_bot',         $bottom ? ($bottom->Phosphorus ?? '-') : '-');
-        $template->setValue('chlorides_bot',          $bottom ? ($bottom->Total_Chlorides ?? '-') : '-');
-        $template->setValue('metals_bot',             $bottom ? ($bottom->Total_Metals ?? '-') : '-');
+        foreach ($docxMap as $key => $val) {
+            $template->setValue($key, $val);
+        }
 
         $filename = 'QC-' . $qcCategory . '-' . $qcType . '-' . $date . '.docx';
         $tempPath = storage_path('app/temp/' . $filename);
@@ -711,132 +668,32 @@ class QualityController extends Controller
 
     public function getMonthlyStats(Request $r)
     {
-        $month = $r->input('month', Carbon::now()->format('Y-m'));
+        $month = (string) $r->input('month', Carbon::now()->format('Y-m'));
         try {
-            $startDate = Carbon::createFromFormat('Y-m', $month)->startOfMonth()->toDateString();
-            $endDate = Carbon::createFromFormat('Y-m', $month)->endOfMonth()->toDateString();
+            $parsed = Carbon::createFromFormat('!Y-m', $month);
+            if ($parsed === false) {
+                throw new \InvalidArgumentException('Invalid month format');
+            }
+            $startDate = $parsed->copy()->startOfMonth();
+            $endDate = $parsed->copy()->endOfMonth();
         } catch (\Exception $e) {
-            $startDate = Carbon::now()->startOfMonth()->toDateString();
-            $endDate = Carbon::now()->endOfMonth()->toDateString();
+            $startDate = Carbon::now()->startOfMonth();
+            $endDate = Carbon::now()->endOfMonth();
             $month = Carbon::now()->format('Y-m');
         }
 
-        $query = DB::table('cns_quality_controls as qc')
-            ->join('cns_quality_control_details as d', 'd.Quality_Control_ID', '=', 'qc.id')
-            ->where('qc.Is_Deleted', 0)
-            ->where('d.Sample_Level', 'AVERAGE')
-            ->whereBetween('qc.Inspection_Date', [$startDate, $endDate]);
-
-        if ($r->filled('category') && strtoupper($r->category) !== 'ALL') {
-            $query->where('qc.QC_Category', strtoupper($r->category));
-        }
-
-        if ($r->filled('type') && strtoupper($r->type) !== 'ALL') {
-            $query->where('qc.QC_Type', strtoupper($r->type));
-        }
-
-        $raw = $query->selectRaw('
-            MIN(d.FFA_As_Palmitic) as min_ffa_palmitic,
-            MAX(d.FFA_As_Palmitic) as max_ffa_palmitic,
-            MIN(d.FFA_As_Oleic) as min_ffa_oleic,
-            MAX(d.FFA_As_Oleic) as max_ffa_oleic,
-            MIN(d.Moisture) as min_moisture,
-            MAX(d.Moisture) as max_moisture,
-            MIN(d.Impurities) as min_impurities,
-            MAX(d.Impurities) as max_impurities,
-            MIN(d.Unsaponifiables) as min_unsaponifiables,
-            MAX(d.Unsaponifiables) as max_unsaponifiables,
-            MIN(d.Sulphur) as min_sulphur,
-            MAX(d.Sulphur) as max_sulphur,
-            MIN(d.IV) as min_iv,
-            MAX(d.IV) as max_iv,
-            MIN(d.Total_Chlorides) as min_chlorides,
-            MAX(d.Total_Chlorides) as max_chlorides,
-            MIN(d.Phosphorus) as min_phosphorus,
-            MAX(d.Phosphorus) as max_phosphorus,
-            MIN(d.Total_Metals) as min_metals,
-            MAX(d.Total_Metals) as max_metals,
-            COUNT(DISTINCT qc.id) as total_tests
-        ')->first();
-
-        $params = [
-            [
-                'key'   => 'ffa_palmitic',
-                'name'  => 'FFA Palmitic',
-                'unit'  => '%',
-                'min'   => $raw && $raw->min_ffa_palmitic !== null ? (float) $raw->min_ffa_palmitic : null,
-                'max'   => $raw && $raw->max_ffa_palmitic !== null ? (float) $raw->max_ffa_palmitic : null,
-            ],
-            [
-                'key'   => 'ffa_oleic',
-                'name'  => 'FFA Oleic',
-                'unit'  => '%',
-                'min'   => $raw && $raw->min_ffa_oleic !== null ? (float) $raw->min_ffa_oleic : null,
-                'max'   => $raw && $raw->max_ffa_oleic !== null ? (float) $raw->max_ffa_oleic : null,
-            ],
-            [
-                'key'   => 'moisture',
-                'name'  => 'Moisture',
-                'unit'  => '%',
-                'min'   => $raw && $raw->min_moisture !== null ? (float) $raw->min_moisture : null,
-                'max'   => $raw && $raw->max_moisture !== null ? (float) $raw->max_moisture : null,
-            ],
-            [
-                'key'   => 'impurities',
-                'name'  => 'Impurities',
-                'unit'  => '%',
-                'min'   => $raw && $raw->min_impurities !== null ? (float) $raw->min_impurities : null,
-                'max'   => $raw && $raw->max_impurities !== null ? (float) $raw->max_impurities : null,
-            ],
-            [
-                'key'   => 'unsaponifiables',
-                'name'  => 'Unsaponifiables',
-                'unit'  => '%',
-                'min'   => $raw && $raw->min_unsaponifiables !== null ? (float) $raw->min_unsaponifiables : null,
-                'max'   => $raw && $raw->max_unsaponifiables !== null ? (float) $raw->max_unsaponifiables : null,
-            ],
-            [
-                'key'   => 'sulphur',
-                'name'  => 'Sulfur',
-                'unit'  => 'ppm',
-                'min'   => $raw && $raw->min_sulphur !== null ? (float) $raw->min_sulphur : null,
-                'max'   => $raw && $raw->max_sulphur !== null ? (float) $raw->max_sulphur : null,
-            ],
-            [
-                'key'   => 'iv',
-                'name'  => 'IV',
-                'unit'  => 'g I2',
-                'min'   => $raw && $raw->min_iv !== null ? (float) $raw->min_iv : null,
-                'max'   => $raw && $raw->max_iv !== null ? (float) $raw->max_iv : null,
-            ],
-            [
-                'key'   => 'chlorides',
-                'name'  => 'Chlorides',
-                'unit'  => 'ppm',
-                'min'   => $raw && $raw->min_chlorides !== null ? (float) $raw->min_chlorides : null,
-                'max'   => $raw && $raw->max_chlorides !== null ? (float) $raw->max_chlorides : null,
-            ],
-            [
-                'key'   => 'phosphorus',
-                'name'  => 'Phosphorus',
-                'unit'  => 'ppm',
-                'min'   => $raw && $raw->min_phosphorus !== null ? (float) $raw->min_phosphorus : null,
-                'max'   => $raw && $raw->max_phosphorus !== null ? (float) $raw->max_phosphorus : null,
-            ],
-            [
-                'key'   => 'metals',
-                'name'  => 'Metals',
-                'unit'  => 'ppm',
-                'min'   => $raw && $raw->min_metals !== null ? (float) $raw->min_metals : null,
-                'max'   => $raw && $raw->max_metals !== null ? (float) $raw->max_metals : null,
-            ],
-        ];
+        $stats = $this->qcParams()->getMonthlyMinMaxStats(
+            $startDate,
+            $endDate,
+            $r->input('category'),
+            $r->input('type')
+        );
 
         return response()->json([
             'status'      => 'success',
             'month'       => $month,
-            'total_tests' => $raw ? (int) $raw->total_tests : 0,
-            'parameters'  => $params,
+            'total_tests' => $stats['total_tests'],
+            'parameters'  => $stats['parameters'],
         ]);
     }
 }

@@ -5,11 +5,13 @@ namespace App\Http\Controllers\CNS;
 use App\DeliveryNote;
 use App\Http\Controllers\Controller;
 use App\Services\CNS\CnsCodeGenerator;
+use App\Services\NotificationService;
 use App\Support\DhtmlxGridPagination;
 use App\User;
 use Illuminate\Database\QueryException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema;
 use Mpdf\Mpdf;
 
@@ -217,12 +219,14 @@ class DeliveryNoteController extends Controller
         $r['Created_Date'] = now();
         $r['Status'] = 'DRAFT';
 
+        $createdDnNo = null;
         try {
-            $duplicate = DB::transaction(function () use ($r, $bcNo) {
+            $duplicate = DB::transaction(function () use ($r, $bcNo, &$createdDnNo) {
                 if (DeliveryNote::where('BC_No', $bcNo)->lockForUpdate()->exists()) {
                     return true;
                 }
                 $r['DN_No'] = CnsCodeGenerator::nextDnNo($r['Delivery_Date'] ?? null, true);
+                $createdDnNo = $r['DN_No'];
                 DeliveryNote::create($r);
                 return false;
             });
@@ -235,6 +239,26 @@ class DeliveryNoteController extends Controller
 
         if ($duplicate) {
             return response()->json(['status' => 'error', 'message' => "Delivery Note untuk BC {$bcNo} sudah pernah dibuat."], 422);
+        }
+
+        if (!empty($r['signatory_key']) && $createdDnNo !== null) {
+            $user = auth()->user();
+            try {
+                app(NotificationService::class)->notifyPendingApproval(
+                    'Delivery Note',
+                    (string) $createdDnNo,
+                    (int) $r['signatory_key'],
+                    $user ? (int) $user->id : null,
+                    $user ? (string) ($user->Name ?: $user->username) : 'System',
+                    url('cns-export-delivery-note')
+                );
+            } catch (\Throwable $e) {
+                Log::warning('Failed to send Delivery Note pending-approval notification', [
+                    'dn_no' => $createdDnNo,
+                    'approver_id' => $r['signatory_key'],
+                    'error' => $e->getMessage(),
+                ]);
+            }
         }
 
         echo "success";

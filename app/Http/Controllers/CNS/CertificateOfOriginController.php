@@ -89,7 +89,15 @@ class CertificateOfOriginController extends Controller
     public function newCertificateOfOrigin()
     {
         $companies = DB::table('supplier')->where("Location", auth()->user()->Location)->get();
-        $wbts = DB::table('weight_bridge_ticket')->get();
+        $usedWbtNos = CertificateOfOrigin::whereNotNull('WBT_No')
+            ->where('WBT_No', '!=', '')
+            ->pluck('WBT_No')
+            ->all();
+        $wbts = DB::table('weight_bridge_ticket')
+            ->when(!empty($usedWbtNos), function ($query) use ($usedWbtNos) {
+                $query->whereNotIn('WBT_No', $usedWbtNos);
+            })
+            ->get();
         $CooNo = CnsCodeGenerator::nextCooNo();
 
         return view('cns.export.coo-new', compact('companies', 'CooNo', 'wbts'));
@@ -97,17 +105,35 @@ class CertificateOfOriginController extends Controller
 
     public function newCertificateOfOriginSubmit(Request $request)
     {
+        $wbtNo = trim((string) $request->input('WBT_No', ''));
+        if ($wbtNo === '') {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'WBT No wajib dipilih.',
+            ], 422);
+        }
+
+        if (CertificateOfOrigin::where('WBT_No', $wbtNo)->exists()) {
+            return response()->json([
+                'status' => 'error',
+                'message' => "WBT {$wbtNo} sudah dipakai pada Certificate of Origin lain.",
+            ], 422);
+        }
+
         $r = $request->all();
-        $wbt = WeightBridgeTicket::where("WBT_No", $r['WBT_No'])->first();
+        $wbt = WeightBridgeTicket::where("WBT_No", $wbtNo)->first();
         if (!$wbt) {
-            echo "error";
-            exit;
+            return response()->json([
+                'status' => 'error',
+                'message' => "WBT {$wbtNo} tidak ditemukan.",
+            ], 404);
         }
 
         unset($r['_token']);
         unset($r['containers']);
         unset($r['seals']);
 
+        $r['WBT_No'] = $wbtNo;
         $r['Packing_List_No'] = $wbt->Packing_List_No;
         $r['Final_SI_No'] = $wbt->Final_SI_No;
         $r['SI_No'] = $wbt->SI_No;
@@ -133,7 +159,7 @@ class CertificateOfOriginController extends Controller
             }
         });
 
-        echo "success";
+        return response("success");
     }
 
     public function getCertificateOfOriginWBT(Request $request)
@@ -166,8 +192,22 @@ class CertificateOfOriginController extends Controller
     {
         $companies = DB::table('supplier')->where("Location", auth()->user()->Location)->get();
         $coo = CertificateOfOrigin::where('COO_No', $request->Task)->first();
+        abort_if(!$coo, 404);
         $coo->Details = CertificateOfOriginDtl::where('COO_No', $coo->COO_No)->get();
-        return view('cns.export.coo-detail', compact('companies', 'coo'));
+
+        $usedWbtNos = CertificateOfOrigin::whereNotNull('WBT_No')
+            ->where('WBT_No', '!=', '')
+            ->where('ID', '!=', $coo->ID)
+            ->pluck('WBT_No')
+            ->all();
+
+        $wbts = DB::table('weight_bridge_ticket')
+            ->when(!empty($usedWbtNos), function ($query) use ($usedWbtNos) {
+                $query->whereNotIn('WBT_No', $usedWbtNos);
+            })
+            ->get();
+
+        return view('cns.export.coo-detail', compact('companies', 'coo', 'wbts'));
     }
 
     public function detailCertificateOfOriginSubmit(Request $request)
@@ -177,21 +217,55 @@ class CertificateOfOriginController extends Controller
         unset($r['containers']);
         unset($r['seals']);
 
-        CertificateOfOrigin::where('COO_No', $r['COO_No'])->update($r);
+        $cooNo = trim((string) ($r['COO_No'] ?? ''));
+        $coo = CertificateOfOrigin::where('COO_No', $cooNo)->first();
+        if (!$coo) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Certificate of Origin tidak ditemukan.',
+            ], 404);
+        }
 
-        CertificateOfOriginDtl::where('COO_No', $r['COO_No'])->delete();
+        $wbtNo = trim((string) ($r['WBT_No'] ?? ''));
+        if ($wbtNo !== '') {
+            if (CertificateOfOrigin::where('WBT_No', $wbtNo)->where('ID', '!=', $coo->ID)->exists()) {
+                return response()->json([
+                    'status' => 'error',
+                    'message' => "WBT {$wbtNo} sudah dipakai pada Certificate of Origin lain.",
+                ], 422);
+            }
+            $r['WBT_No'] = $wbtNo;
+            if ($wbtNo !== (string) $coo->WBT_No) {
+                $wbt = WeightBridgeTicket::where('WBT_No', $wbtNo)->first();
+                if (!$wbt) {
+                    return response()->json([
+                        'status' => 'error',
+                        'message' => "WBT {$wbtNo} tidak ditemukan.",
+                    ], 404);
+                }
+                $r['Packing_List_No'] = $wbt->Packing_List_No;
+                $r['Final_SI_No'] = $wbt->Final_SI_No;
+                $r['SI_No'] = $wbt->SI_No;
+            }
+        } elseif (array_key_exists('WBT_No', $r) && !empty($coo->WBT_No)) {
+            unset($r['WBT_No']);
+        }
+
+        CertificateOfOrigin::where('COO_No', $cooNo)->update($r);
+
+        CertificateOfOriginDtl::where('COO_No', $cooNo)->delete();
 
         $containers = $request->containers ?? [];
         $seals      = $request->seals ?? [];
         foreach ($containers as $i => $container) {
             if (trim($container) === '') continue;
             CertificateOfOriginDtl::create([
-                'COO_No'       => $r['COO_No'],
+                'COO_No'       => $cooNo,
                 'Container_No' => $container,
                 'Seal_No'      => $seals[$i] ?? '',
             ]);
         }
 
-        echo "success";
+        return response("success");
     }
 }

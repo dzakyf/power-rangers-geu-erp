@@ -721,18 +721,20 @@ $Saya =  Auth::user()->username;
         <div id="divtom">
           <!-- ── ACTION BUTTONS ── -->
           <div class="d-flex justify-content-center align-items-center flex-wrap no-print" style="gap: 10px;">
-            @if($soStatus === 'PENDING')
+            @if(in_array($soStatus, ['PENDING', 'REJECTED'], true))
               <button class="btn-reset" onclick="resetForm()">
                 <i class="fas fa-undo mr-1"></i>Reset
               </button>
               <button class="btn-submit" onclick="saveSO()">
-                <i class="fas fa-save mr-2"></i>Simpan Sales Order
+                <i class="fas fa-save mr-2"></i>{{ $soStatus === 'REJECTED' ? 'Revisi Sales Order' : 'Simpan Sales Order' }}
               </button>
-              @can('cns.sales_order.approve_gudang')
-                <button type="button" id="ApproveGudang" class="btn btn-primary btn-lg" onclick="SalesOrderApproveGudang({{ $salesOrder->id }})">
-                  Approve Kepala Gudang
-                </button>
-              @endcan
+              @if($soStatus === 'PENDING')
+                @can('cns.sales_order.approve_gudang')
+                  <button type="button" id="ApproveGudang" class="btn btn-primary btn-lg" onclick="SalesOrderApproveGudang({{ $salesOrder->id }})">
+                    Approve Kepala Gudang
+                  </button>
+                @endcan
+              @endif
             @elseif($soStatus === 'APPROVED_GUDANG')
               @can('cns.sales_order.approve_buyer')
                 <button type="button" id="ApproveBuyer" class="btn btn-warning btn-lg" onclick="SalesOrderOpenBuyerSignModal({{ $salesOrder->id }})">

@@ -6,6 +6,7 @@ use App\Http\Controllers\Api\V1\MobileDashboardApiController;
 use App\Http\Controllers\Api\V1\MobileModuleApiController;
 use App\Http\Controllers\HCGA\AttendancesController;
 use App\Http\Controllers\UserController;
+use App\Http\Controllers\CNS\OpsPlanningController;
 
 /*
 |--------------------------------------------------------------------------
@@ -135,3 +136,6 @@ Route::prefix('v1/mobile')->middleware(['mobile.security'])->group(function () {
         });
     });
 });
+
+// External OPS application endpoint for Stuffing & Production Planning (X-API-Key auth)
+Route::get('/cns/ops-planning', [OpsPlanningController::class, 'apiIndex']);
