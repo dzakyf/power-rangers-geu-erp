@@ -64,6 +64,7 @@ return [
     'SI00330' => ['Traceabililty', 'cns-iscc-traceability-index', 'CNS', 4, 'SS00085', 4],
     'SI00361' => ['Supplier Sustainability Registry', 'cns-iscc-supplier-registry', 'CNS', 4, 'SS00085', 5],
     'SI00362' => ['Geolocation Supplier Mapping', 'cns-iscc-supplier-geolocation', 'CNS', 4, 'SS00085', 6],
+    'SI00364' => ['Supplier Declaration Tracking', 'cns-iscc-supplier-declaration-tracking', 'CNS', 4, 'SS00085', 8],
     'SI00358' => ['Document Checklist', 'cns-iscc-document-checklist', 'CNS', 4, 'SS00100', 1],
     'SI00359' => ['Audit Calendar', 'cns-iscc-audit-calendar', 'CNS', 4, 'SS00100', 2],
     'SI00319' => ['Purchase Request', 'cns-procurement-purchase-request', 'CNS', 4, 'SS00086', 1],
