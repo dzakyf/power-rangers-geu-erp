@@ -467,10 +467,27 @@ class PurchaseRequestController extends Controller
 
     public function outstandingPurchaseRequestDetailSubmit(Request $request)
     {
-        $cek = DB::table('purchase_request_cns')->where('PR_No', $request->PR_No)->first();
+        $prNo = trim((string) $request->input('PR_No', ''));
+        if ($prNo === '') {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Nomor PR wajib diisi.',
+            ], 422);
+        }
+
+        $cek = DB::table('purchase_request_cns')->where('PR_No', $prNo)->first();
         if (!$cek) {
-            echo "error";
-            return;
+            return response()->json([
+                'status' => 'error',
+                'message' => "Purchase Request {$prNo} tidak ditemukan.",
+            ], 404);
+        }
+
+        if (DB::table('purchase_order_cns')->where('PR_No', $prNo)->exists()) {
+            return response()->json([
+                'status' => 'error',
+                'message' => "Purchase Order untuk PR {$prNo} sudah pernah dibuat.",
+            ], 422);
         }
         
         $subtotal = (float) str_replace(',', '', (string) $request->Subtotal);
@@ -582,7 +599,7 @@ class PurchaseRequestController extends Controller
             'User_Trx' => Auth::user()->username,
         ]);
 
-        echo 'success';
+        return response('success');
     }
 
     public function outstandingPurchaseRequestDetailUpdate(Request $request)

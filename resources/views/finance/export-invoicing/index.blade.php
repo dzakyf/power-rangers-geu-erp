@@ -111,10 +111,10 @@
                 </div>
                 <div class="mb-3">
                     <strong>Dokumen Terlampir:</strong>
-                    <div class="mt-1">
-                        <a id="ei_rev_contract_link" href="#" target="_blank" class="btn btn-sm btn-outline-primary mr-2">Download Kontrak</a>
-                        <a id="ei_rev_pl_link" href="#" target="_blank" class="btn btn-sm btn-outline-primary mr-2">Download Packing List</a>
-                        <a id="ei_rev_transfer_proof_link" href="#" target="_blank" class="btn btn-sm btn-outline-success d-none">Lihat Bukti Transfer</a>
+                    <div class="m-2">
+                        <a id="ei_rev_contract_link" href="#" target="_blank" class="btn btn-sm btn-outline-primary mr-4 mb-2">Download Kontrak</a>
+                        <a id="ei_rev_pl_link" href="#" target="_blank" class="btn btn-sm btn-outline-primary mr-4 mb-2">Download Packing List</a>
+                        <a id="ei_rev_transfer_proof_link" href="#" target="_blank" class="btn btn-sm btn-outline-success d-none mr-4 mb-2">Lihat Bukti Transfer</a>
                     </div>
                 </div>
                 <div class="form-group">

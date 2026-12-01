@@ -44,6 +44,10 @@ return [
         'webhook_token' => env('FINANCE_WEBHOOK_TOKEN'),
     ],
 
+    'ops' => [
+        'api_token' => env('OPS_API_TOKEN'),
+    ],
+
     'ses' => [
         'key' => env('AWS_ACCESS_KEY_ID'),
         'secret' => env('AWS_SECRET_ACCESS_KEY'),

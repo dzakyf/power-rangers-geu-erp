@@ -32,6 +32,8 @@ class UCOStoragePelindo extends Model
         'Movement_FFA',
         'Movement_MC',
         'Movement_IMP',
+        'QC_Movement_Status',
+        'QC_Movement_Rejection_Reason',
         'Notes',
         'QC_Path',
         'Approval_Status',
@@ -75,6 +77,11 @@ class UCOStoragePelindo extends Model
     public function isApproved(): bool
     {
         return $this->Approval_Status === null || strtoupper((string) $this->Approval_Status) === 'APPROVED';
+    }
+
+    public function isMovementQcRejected(): bool
+    {
+        return strtoupper((string) $this->QC_Movement_Status) === 'REJECTED';
     }
 
     public static function balanceAsOf(string $date, ?string $warehouse = null, ?string $tank = null): float

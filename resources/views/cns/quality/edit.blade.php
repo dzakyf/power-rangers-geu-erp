@@ -1,8 +1,26 @@
 @php
+    $qcService = app(\App\Services\CNS\QcParameterService::class);
     $contracts = $contracts ?? collect();
     $tanks = $tanks ?? collect();
     $bookings = $bookings ?? collect();
     $category = $category ?? 'EXTERNAL';
+    $allParameters = collect($allParameters ?? $qcService->getAllParameters())->values();
+    $activeParametersForConfig = collect($activeParameters ?? $qcService->getActiveParameters())->values();
+    $editGridConfig = $qcGridConfig ?? $qcService->buildQualityGridConfig($activeParametersForConfig);
+    $editParamKeys = $allParameters->pluck('code')->map(function ($code) {
+        return (string) $code;
+    })->values()->all();
+    $editParamMeta = $allParameters->map(function ($param) {
+        return [
+            'code'                  => (string) $param->code,
+            'name'                  => (string) $param->name,
+            'unit'                  => (string) ($param->unit ?? '%'),
+            'default_method'        => isset($param->default_method) && $param->default_method !== '' ? (string) $param->default_method : null,
+            'is_mandatory_basic'    => (bool) ($param->is_mandatory_basic ?? false),
+            'is_mandatory_outbound' => (bool) ($param->is_mandatory_outbound ?? false),
+            'is_active'             => !isset($param->is_active) || (bool) $param->is_active,
+        ];
+    })->keyBy('code')->all();
 @endphp
 <div id="FormEditQualityControl" class="card cns-card" style="display:none;">
     <div class="card-header">
@@ -81,7 +99,7 @@
                 </div>
 
                 <div class="row mb-3 surveyor-bc-group edit-surveyor-bc-group" style="display:none;">
-                    <div class="col-md-4">
+                    <div class="col-md-6">
                         <div class="form-group">
                             <label for="edit_Surveyor_Booking_ID" class="font-weight-bold">Nomor Booking Confirmation <span style="color:red;">*</span></label>
                             <select name="Booking_ID" id="edit_Surveyor_Booking_ID" class="text-black form-control" disabled>
@@ -94,13 +112,7 @@
                             </select>
                         </div>
                     </div>
-                    <div class="col-md-4">
-                        <div class="form-group">
-                            <label for="edit_QC_Method" class="font-weight-bold">Metode QC</label>
-                            <input type="text" name="QC_Method" id="edit_QC_Method" class="text-black form-control" placeholder="Contoh: AOCS / ISO / ASTM" disabled />
-                        </div>
-                    </div>
-                    <div class="col-md-4">
+                    <div class="col-md-6">
                         <div class="form-group">
                             <label for="edit_Attachment" id="edit_Attachment_Label" class="font-weight-bold">Upload File COA Surveyor (Opsional)</label>
                             <input type="file" name="Attachment" id="edit_Attachment" class="text-black form-control" accept=".pdf,.jpg,.jpeg,.png" />
@@ -116,54 +128,82 @@
                     <p class="text-muted small mb-2">Edit nilai parameter hasil pemeriksaan lab.</p>
                 </div>
 
-                @php
-                    $qcParameters = [
-                        ['key' => 'FFA_As_Palmitic', 'label' => '1. FFA (As Palmitic)', 'unit' => '%'],
-                        ['key' => 'FFA_As_Oleic',    'label' => '2. FFA (As Oleic)',    'unit' => '%'],
-                        ['key' => 'Moisture',        'label' => '3. Moisture',          'unit' => '%'],
-                        ['key' => 'Impurities',      'label' => '4. Impurities',        'unit' => '%'],
-                        ['key' => 'Unsaponifiables', 'label' => '5. Unsaponifiables',   'unit' => '%'],
-                        ['key' => 'Sulphur',         'label' => '6. Total Sulfur',      'unit' => 'ppm'],
-                        ['key' => 'IV',              'label' => '7. Iodine Value (IV)', 'unit' => 'g I2/100g'],
-                        ['key' => 'Total_Chlorides', 'label' => '8. Chlorides',         'unit' => 'ppm'],
-                        ['key' => 'Phosphorus',      'label' => '9. Phosphorus',        'unit' => 'ppm'],
-                        ['key' => 'Total_Metals',    'label' => '10. Total Metals',     'unit' => 'ppm'],
-                    ];
-                @endphp
-
                 <div class="table-responsive">
                     <table class="table table-bordered table-striped text-center align-middle" style="background-color:#fff;">
                         <thead class="thead-light">
                             <tr>
-                                <th style="width:36%;text-align:left;vertical-align:middle;">Parameter QC</th>
+                                <th style="width:28%;text-align:left;vertical-align:middle;">Parameter QC</th>
+                                <th class="qc-method-col" style="width:18%;vertical-align:middle;display:none;">Metode QC</th>
                                 <th class="qc-level-col" style="width:16%;vertical-align:middle;">TOP</th>
                                 <th class="qc-level-col" style="width:16%;vertical-align:middle;">MIDDLE</th>
                                 <th class="qc-level-col" style="width:16%;vertical-align:middle;">BOTTOM</th>
-                                <th style="width:16%;vertical-align:middle;background-color:#e8f4f8;">AVERAGE</th>
+                                <th id="edit_avg_col_header" style="width:16%;vertical-align:middle;background-color:#e8f4f8;">AVERAGE</th>
+                                <th class="qc-surveyor-cmp-col" style="width:16%;vertical-align:middle;display:none;">COA Internal</th>
+                                <th class="qc-surveyor-cmp-col" style="width:11%;vertical-align:middle;display:none;">Selisih</th>
+                                <th class="qc-surveyor-cmp-col" style="width:11%;vertical-align:middle;display:none;">Deviasi (%)</th>
                             </tr>
                         </thead>
                         <tbody>
-                            @foreach($qcParameters as $param)
-                            <tr>
+                            @foreach($allParameters as $idx => $param)
+                            @php
+                                $paramCode = (string) $param->code;
+                                $paramName = (string) $param->name;
+                                $paramUnit = (string) ($param->unit ?? '');
+                                $defaultMethod = (string) ($param->default_method ?? '');
+                                $isActiveParam = !isset($param->is_active) || (bool) $param->is_active;
+                                $isMandatoryBasic = !empty($param->is_mandatory_basic);
+                                $isMandatoryOutbound = !empty($param->is_mandatory_outbound);
+                            @endphp
+                            <tr class="qc-param-row"
+                                data-param-code="{{ $paramCode }}"
+                                data-param-name="{{ $paramName }}"
+                                data-is-active="{{ $isActiveParam ? '1' : '0' }}"
+                                data-mandatory-basic="{{ $isMandatoryBasic ? '1' : '0' }}"
+                                data-mandatory-outbound="{{ $isMandatoryOutbound ? '1' : '0' }}"
+                                data-default-method="{{ $defaultMethod }}"
+                                style="{{ $isActiveParam ? '' : 'display:none;' }}">
                                 <td class="text-left font-weight-bold" style="vertical-align:middle;">
-                                    {{ $param['label'] }} <span class="badge badge-light text-secondary border ml-1">{{ $param['unit'] }}</span>
+                                    <span class="qc-edit-seq">{{ ($idx + 1) . '.' }}</span> {{ $paramName }}
+                                    @if($paramUnit !== '')
+                                        <span class="badge badge-light text-secondary border ml-1">{{ $paramUnit }}</span>
+                                    @endif
+                                    @if(!$isActiveParam)
+                                        <span class="badge badge-secondary ml-1">Nonaktif</span>
+                                    @endif
+                                    <span class="qc-edit-req-star text-danger" style="{{ ($isActiveParam && $isMandatoryBasic) ? '' : 'display:none;' }}">*</span>
+                                </td>
+                                <td class="qc-method-col" style="display:none;">
+                                    <input type="text" name="method_{{ $paramCode }}" id="edit_method_{{ $paramCode }}"
+                                           class="text-black form-control qc-method-input"
+                                           placeholder="{{ $defaultMethod !== '' ? $defaultMethod : 'Contoh: AOCS / ISO / ASTM' }}" disabled />
                                 </td>
                                 <td class="qc-level-col">
-                                    <input type="text" inputmode="decimal" name="top_{{ $param['key'] }}" id="edit_top_{{ $param['key'] }}"
-                                           class="text-black form-control text-right cns-decimal" oninput="calcQcAverage('{{ $param['key'] }}', 'edit')" />
+                                    <input type="text" inputmode="decimal" name="top_{{ $paramCode }}" id="edit_top_{{ $paramCode }}"
+                                           class="text-black form-control text-right qc-level-input cns-decimal" oninput="calcEditQcAverage('{{ $paramCode }}')" {{ $isActiveParam ? '' : 'disabled' }} />
                                 </td>
                                 <td class="qc-level-col">
-                                    <input type="text" inputmode="decimal" name="middle_{{ $param['key'] }}" id="edit_middle_{{ $param['key'] }}"
-                                           class="text-black form-control text-right cns-decimal" oninput="calcQcAverage('{{ $param['key'] }}', 'edit')" />
+                                    <input type="text" inputmode="decimal" name="middle_{{ $paramCode }}" id="edit_middle_{{ $paramCode }}"
+                                           class="text-black form-control text-right qc-level-input cns-decimal" oninput="calcEditQcAverage('{{ $paramCode }}')" {{ $isActiveParam ? '' : 'disabled' }} />
                                 </td>
                                 <td class="qc-level-col">
-                                    <input type="text" inputmode="decimal" name="bottom_{{ $param['key'] }}" id="edit_bottom_{{ $param['key'] }}"
-                                           class="text-black form-control text-right cns-decimal" oninput="calcQcAverage('{{ $param['key'] }}', 'edit')" />
+                                    <input type="text" inputmode="decimal" name="bottom_{{ $paramCode }}" id="edit_bottom_{{ $paramCode }}"
+                                           class="text-black form-control text-right qc-level-input cns-decimal" oninput="calcEditQcAverage('{{ $paramCode }}')" {{ $isActiveParam ? '' : 'disabled' }} />
                                 </td>
                                 <td>
-                                    <input type="text" inputmode="decimal" name="avg_{{ $param['key'] }}" id="edit_avg_{{ $param['key'] }}"
+                                    <input type="text" inputmode="decimal" name="avg_{{ $paramCode }}" id="edit_avg_{{ $paramCode }}"
                                            class="text-black form-control text-right font-weight-bold qc-avg-input"
-                                           readonly style="background-color:#f0f8ff;" placeholder="-" />
+                                           oninput="calcEditSurveyorComparison('{{ $paramCode }}')"
+                                           readonly style="background-color:#f0f8ff;" placeholder="-" {{ $isActiveParam ? '' : 'disabled' }} />
+                                </td>
+                                <td class="qc-surveyor-cmp-col" style="display:none;">
+                                    <input type="text" inputmode="decimal" name="internal_{{ $paramCode }}" id="edit_internal_{{ $paramCode }}"
+                                           class="text-black form-control text-right qc-internal-input cns-decimal" oninput="calcEditSurveyorComparison('{{ $paramCode }}')" placeholder="-" disabled />
+                                </td>
+                                <td class="qc-surveyor-cmp-col text-right font-weight-bold" style="vertical-align:middle;display:none;">
+                                    <span id="edit_diff_{{ $paramCode }}">-</span>
+                                </td>
+                                <td class="qc-surveyor-cmp-col text-right font-weight-bold" style="vertical-align:middle;display:none;">
+                                    <span id="edit_dev_{{ $paramCode }}">-</span>
                                 </td>
                             </tr>
                             @endforeach
@@ -180,6 +220,10 @@
 </div>
 
 <script>
+    var qcEditParamKeys = @json($editParamKeys);
+    var qcEditParamMeta = @json($editParamMeta);
+    var qcEditGridConfig = @json($editGridConfig);
+
     if (typeof loadQualityBookings !== 'function') {
         window.loadQualityBookings = function(contractId, targetSelector, selectedId) {
             var select = $(targetSelector);
@@ -217,29 +261,132 @@
     });
 
     function cleanCell(val) {
-        if (!val || val === '-' || val === 'null' || val === 'undefined') return '';
-        return String(val).replace('%', '').trim();
+        if (val === null || val === undefined || val === '-' || val === 'null' || val === 'undefined') return '';
+        var str = String(val).replace('%', '').trim();
+        return str === '-' ? '' : str;
+    }
+
+    function calcEditQcAverage(paramKey) {
+        if ($('#edit_QC_Type').val() === 'SURVEYOR') {
+            return;
+        }
+        var topVal = cnsParseNumber($('#edit_top_' + paramKey).val(), NaN);
+        var midVal = cnsParseNumber($('#edit_middle_' + paramKey).val(), NaN);
+        var botVal = cnsParseNumber($('#edit_bottom_' + paramKey).val(), NaN);
+
+        var vals = [];
+        if (!isNaN(topVal)) vals.push(topVal);
+        if (!isNaN(midVal)) vals.push(midVal);
+        if (!isNaN(botVal)) vals.push(botVal);
+
+        var avgTarget = $('#edit_avg_' + paramKey);
+        if (vals.length > 0) {
+            var sum = vals.reduce(function(a, b) { return a + b; }, 0);
+            avgTarget.val(cnsFormatNumber(sum / vals.length, 2));
+        } else {
+            avgTarget.val('-');
+        }
+    }
+
+    function calcEditSurveyorComparison(paramKey) {
+        var avgVal = cnsParseNumber($('#edit_avg_' + paramKey).val(), NaN);
+        var intVal = cnsParseNumber($('#edit_internal_' + paramKey).val(), NaN);
+        var $diffEl = $('#edit_diff_' + paramKey);
+        var $devEl = $('#edit_dev_' + paramKey);
+
+        if (isNaN(avgVal) || isNaN(intVal)) {
+            $diffEl.text('-');
+            $devEl.text('-');
+            return;
+        }
+
+        var diff = Math.abs(avgVal - intVal);
+        $diffEl.text(cnsFormatNumber(diff, 2));
+
+        if (intVal === 0) {
+            $devEl.text('-');
+        } else {
+            var dev = (diff / Math.abs(intVal)) * 100;
+            $devEl.text(cnsFormatNumber(dev, 2) + '%');
+        }
+    }
+
+    function recalculateEditAverages() {
+        $('#FormEditQualityControl .qc-param-row').each(function() {
+            var $row = $(this);
+            if ($row.css('display') === 'none') {
+                return;
+            }
+            calcEditQcAverage($row.attr('data-param-code'));
+        });
+    }
+
+    function refreshEditRowSequenceAndStars(qcType) {
+        var seq = 1;
+        var isOutbound = (qcType === 'OUTBOUND');
+        $('#FormEditQualityControl .qc-param-row').each(function() {
+            var $row = $(this);
+            if ($row.css('display') === 'none') {
+                return;
+            }
+            $row.find('.qc-edit-seq').text(seq + '.');
+            seq++;
+
+            var isActive = String($row.attr('data-is-active')) === '1';
+            var isMandatory = isActive && (isOutbound
+                ? String($row.attr('data-mandatory-outbound')) === '1'
+                : String($row.attr('data-mandatory-basic')) === '1');
+            $row.find('.qc-edit-req-star').toggle(isMandatory);
+        });
     }
 
     function setEditSurveyorMode(isSurveyor) {
         var $avgInputs = $('#FormEditQualityControl .qc-avg-input');
         if (isSurveyor) {
+            $('#edit_avg_col_header').text('COA Surveyor');
             $('#FormEditQualityControl .qc-level-col').hide();
+            $('#FormEditQualityControl .qc-method-col, #FormEditQualityControl .qc-surveyor-cmp-col').show();
             $('#edit_QC_Category').val('EXTERNAL');
-            $avgInputs.prop('readonly', false).addClass('cns-decimal').css('background-color', '#fff');
-            $avgInputs.each(function() {
-                if ($(this).val() === '-') $(this).val('');
+
+            $('#FormEditQualityControl .qc-param-row').each(function() {
+                var $row = $(this);
+                var key = $row.attr('data-param-code');
+                var isVisible = $row.css('display') !== 'none';
+                if (!isVisible) {
+                    $row.find('input').prop('disabled', true);
+                    return;
+                }
+                $row.find('.qc-level-input, .qc-avg-input, .qc-method-input, .qc-internal-input').prop('disabled', false);
+                var defMethod = $row.attr('data-default-method') || '';
+                var $methodInput = $('#edit_method_' + key);
+                if (defMethod !== '' && $.trim($methodInput.val()) === '') {
+                    $methodInput.val(defMethod);
+                }
+                var $avg = $('#edit_avg_' + key);
+                if ($avg.val() === '-') {
+                    $avg.val('');
+                }
+                calcEditSurveyorComparison(key);
             });
+
+            $avgInputs.prop('readonly', false).addClass('cns-decimal').css('background-color', '#fff');
         } else {
+            $('#edit_avg_col_header').text('AVERAGE');
             $('#FormEditQualityControl .qc-level-col').show();
+            $('#FormEditQualityControl .qc-method-col, #FormEditQualityControl .qc-surveyor-cmp-col').hide();
             var origCat = $('#edit_QC_Category').data('orig-category');
             if (origCat) {
                 $('#edit_QC_Category').val(origCat);
             }
             $avgInputs.prop('readonly', true).removeClass('cns-decimal').css('background-color', '#f0f8ff');
-            if (typeof recalculateAllAverages === 'function') {
-                recalculateAllAverages('edit');
-            }
+
+            $('#FormEditQualityControl .qc-param-row').each(function() {
+                var $row = $(this);
+                var isVisible = $row.css('display') !== 'none';
+                $row.find('.qc-method-input, .qc-internal-input').prop('disabled', true).val('');
+                $row.find('.qc-level-input, .qc-avg-input').prop('disabled', !isVisible);
+            });
+            recalculateEditAverages();
         }
     }
 
@@ -249,7 +396,6 @@
             $('.edit-daily-tank-group, .edit-surveyor-bc-group').hide();
             $('#edit_Booking_ID').prop('disabled', false);
             $('#edit_Surveyor_Booking_ID').prop('disabled', true).val('');
-            $('#edit_QC_Method').prop('disabled', true).val('');
             $('#edit_Tank_ID').val('');
             setEditSurveyorMode(false);
         } else if (val === 'DAILY_QC') {
@@ -257,7 +403,6 @@
             $('.edit-outbound-contract-group, .edit-surveyor-bc-group').hide();
             $('#edit_Booking_ID').prop('disabled', false).empty().append('<option value="">-- Pilih Booking Confirmation --</option>');
             $('#edit_Surveyor_Booking_ID').prop('disabled', true).val('');
-            $('#edit_QC_Method').prop('disabled', true).val('');
             $('#edit_Contract_ID').val('');
             setEditSurveyorMode(false);
         } else if (val === 'SURVEYOR') {
@@ -265,7 +410,6 @@
             $('.edit-outbound-contract-group, .edit-daily-tank-group').hide();
             $('#edit_Booking_ID').prop('disabled', true).empty().append('<option value="">-- Pilih Booking Confirmation --</option>');
             $('#edit_Surveyor_Booking_ID').prop('disabled', false);
-            $('#edit_QC_Method').prop('disabled', false);
             $('#edit_Contract_ID').val('');
             $('#edit_Tank_ID').val('');
             setEditSurveyorMode(true);
@@ -273,11 +417,11 @@
             $('.edit-outbound-contract-group, .edit-daily-tank-group, .edit-surveyor-bc-group').hide();
             $('#edit_Booking_ID').prop('disabled', false).empty().append('<option value="">-- Pilih Booking Confirmation --</option>');
             $('#edit_Surveyor_Booking_ID').prop('disabled', true).val('');
-            $('#edit_QC_Method').prop('disabled', true).val('');
             $('#edit_Contract_ID').val('');
             $('#edit_Tank_ID').val('');
             setEditSurveyorMode(false);
         }
+        refreshEditRowSequenceAndStars(val);
     }
 
     function cancelEditQC() {
@@ -289,14 +433,45 @@
         $('#edit_Attachment').val('');
         $('#edit_current_attachment_wrap').hide();
         $('#edit_QC_Category').removeData('orig-category');
-        qcParamKeys.forEach(function(key) {
+        $('#FormEditQualityControl .qc-param-row').each(function() {
+            var $row = $(this);
+            var key = $row.attr('data-param-code');
+            var isActive = String($row.attr('data-is-active')) === '1';
+            $('#edit_top_' + key).val('');
+            $('#edit_middle_' + key).val('');
+            $('#edit_bottom_' + key).val('');
             $('#edit_avg_' + key).val('-');
+            $('#edit_method_' + key).val('');
+            $('#edit_internal_' + key).val('');
+            $('#edit_diff_' + key).text('-');
+            $('#edit_dev_' + key).text('-');
+            if (isActive) {
+                $row.show();
+                $row.find('.qc-level-input, .qc-avg-input').prop('disabled', false);
+            } else {
+                $row.hide();
+                $row.find('input').prop('disabled', true);
+            }
         });
         onEditQcTypeChange('INBOUND');
     }
 
+    function pickEditParamValue(map, code, grid, gridColIndex) {
+        if (map && Object.prototype.hasOwnProperty.call(map, code) && map[code] !== null && map[code] !== undefined && map[code] !== '') {
+            return String(map[code]);
+        }
+        if (grid && gridColIndex !== null && gridColIndex !== undefined) {
+            try {
+                return cleanCell(grid.cells(grid._currentEditRowId, gridColIndex).getValue());
+            } catch (e) {}
+        }
+        return '';
+    }
+
     function prefillEditQC(rowId) {
         var grid = ProjectionGrid;
+        var cfg = (typeof qcGridConfig !== 'undefined' && qcGridConfig) ? qcGridConfig : qcEditGridConfig;
+        grid._currentEditRowId = rowId;
 
         var kodeQc = grid.cells(rowId, 1).getValue() || '';
         document.getElementById('edit_Kode_QC').value = (kodeQc === '-' ? '' : kodeQc);
@@ -318,7 +493,7 @@
         $('#edit_Attachment').val('');
         var attachmentUrl = '';
         try {
-            attachmentUrl = grid.cells(rowId, 46) ? grid.cells(rowId, 46).getValue() : '';
+            attachmentUrl = grid.cells(rowId, cfg.attachmentCol) ? grid.cells(rowId, cfg.attachmentCol).getValue() : '';
         } catch (e) {}
         if (attachmentUrl && attachmentUrl !== '-') {
             $('#edit_current_attachment_link').attr('href', attachmentUrl);
@@ -327,22 +502,95 @@
             $('#edit_current_attachment_wrap').hide();
         }
 
-        onEditQcTypeChange(qcType);
-
         var contractId = '';
         var bookingId = '';
         var tankId = '';
-        var qcMethod = '';
+        var qcMethodsRaw = '';
+        var internalCmpRaw = '';
+        var paramValuesRaw = '';
         try {
-            contractId = grid.cells(rowId, 47) ? grid.cells(rowId, 47).getValue() : '';
-            bookingId  = grid.cells(rowId, 48) ? grid.cells(rowId, 48).getValue() : '';
-            tankId     = grid.cells(rowId, 50) ? grid.cells(rowId, 50).getValue() : '';
-            qcMethod   = grid.cells(rowId, 51) ? grid.cells(rowId, 51).getValue() : '';
+            contractId     = grid.cells(rowId, cfg.contractCol) ? grid.cells(rowId, cfg.contractCol).getValue() : '';
+            bookingId      = grid.cells(rowId, cfg.bookingCol) ? grid.cells(rowId, cfg.bookingCol).getValue() : '';
+            tankId         = grid.cells(rowId, cfg.tankCol) ? grid.cells(rowId, cfg.tankCol).getValue() : '';
+            qcMethodsRaw   = grid.cells(rowId, cfg.methodsCol) ? grid.cells(rowId, cfg.methodsCol).getValue() : '';
+            internalCmpRaw = grid.cells(rowId, cfg.internalCol) ? grid.cells(rowId, cfg.internalCol).getValue() : '';
+            paramValuesRaw = grid.cells(rowId, cfg.paramValuesCol) ? grid.cells(rowId, cfg.paramValuesCol).getValue() : '';
         } catch (e) {}
+
+        var qcMethods = {};
+        if (qcMethodsRaw && qcMethodsRaw !== '-') {
+            try { qcMethods = JSON.parse(qcMethodsRaw) || {}; } catch (e) {}
+        }
+
+        var internalCmp = {};
+        if (internalCmpRaw && internalCmpRaw !== '-') {
+            try { internalCmp = JSON.parse(internalCmpRaw) || {}; } catch (e) {}
+        }
+
+        var paramValues = {};
+        if (paramValuesRaw && paramValuesRaw !== '-') {
+            try { paramValues = JSON.parse(paramValuesRaw) || {}; } catch (e) {}
+        }
+
+        var levels = paramValues.levels || {};
+        var topMap = levels.TOP || {};
+        var midMap = levels.MIDDLE || {};
+        var botMap = levels.BOTTOM || {};
+        var avgMap = levels.AVERAGE || {};
+        var intMap = $.extend({}, internalCmp, levels.INTERNAL || {});
+        var methodsMap = $.extend({}, qcMethods, paramValues.methods || {});
+
+        var gridPosByCode = {};
+        if (Array.isArray(cfg.params)) {
+            cfg.params.forEach(function(p, idx) {
+                gridPosByCode[p.code] = idx;
+            });
+        }
+
+        // First determine row visibility (active rows OR inactive rows with recorded historical data)
+        var rowDataCache = {};
+        $('#FormEditQualityControl .qc-param-row').each(function() {
+            var $row = $(this);
+            var key = $row.attr('data-param-code');
+            var isActive = String($row.attr('data-is-active')) === '1';
+            var posIdx = gridPosByCode[key];
+
+            var topVal = pickEditParamValue(topMap, key, grid, posIdx !== undefined ? (cfg.topStart + posIdx) : null);
+            var midVal = pickEditParamValue(midMap, key, grid, posIdx !== undefined ? (cfg.middleStart + posIdx) : null);
+            var botVal = pickEditParamValue(botMap, key, grid, posIdx !== undefined ? (cfg.bottomStart + posIdx) : null);
+            var avgVal = pickEditParamValue(avgMap, key, grid, posIdx !== undefined ? (cfg.avgStart + posIdx) : null);
+            var methodVal = (Object.prototype.hasOwnProperty.call(methodsMap, key) && methodsMap[key] !== null && methodsMap[key] !== undefined)
+                ? String(methodsMap[key]).trim()
+                : '';
+            var hasInternal = Object.prototype.hasOwnProperty.call(intMap, key) && intMap[key] !== null && intMap[key] !== undefined && intMap[key] !== '';
+
+            var hasRecorded = (topVal !== '' || midVal !== '' || botVal !== '' || avgVal !== '' || methodVal !== '' || hasInternal);
+            var shouldShow = isActive || hasRecorded;
+
+            if (shouldShow) {
+                $row.show();
+                $row.find('.qc-level-input, .qc-avg-input').prop('disabled', false);
+            } else {
+                $row.hide();
+                $row.find('input').prop('disabled', true);
+            }
+
+            rowDataCache[key] = {
+                shouldShow: shouldShow,
+                topVal: topVal,
+                midVal: midVal,
+                botVal: botVal,
+                avgVal: avgVal,
+                methodVal: methodVal,
+                hasInternal: hasInternal,
+                internalVal: hasInternal ? intMap[key] : ''
+            };
+        });
+
+        onEditQcTypeChange(qcType);
 
         if (qcType === 'SURVEYOR') {
             $('#edit_Surveyor_Booking_ID').val(bookingId ? String(bookingId) : '');
-            $('#edit_QC_Method').val(qcMethod && qcMethod !== '-' ? String(qcMethod) : '');
             $('#edit_Contract_ID').val('');
             $('#edit_Booking_ID').empty().append('<option value="">-- Pilih Booking Confirmation --</option>');
         } else {
@@ -357,22 +605,35 @@
 
         $('#edit_Tank_ID').val(tankId);
 
-        // TOP indices: 6..15, MIDDLE: 16..25, BOTTOM: 26..35, AVERAGE: 36..45
-        // Keys: FFA_As_Palmitic(6), FFA_As_Oleic(7), Moisture(8), Impurities(9), Unsaponifiables(10), Sulphur(11), IV(12), Total_Chlorides(13), Phosphorus(14), Total_Metals(15)
-        qcParamKeys.forEach(function(key, idx) {
-            var topVal = cleanCell(grid.cells(rowId, 6 + idx).getValue());
-            var midVal = cleanCell(grid.cells(rowId, 16 + idx).getValue());
-            var botVal = cleanCell(grid.cells(rowId, 26 + idx).getValue());
-            var avgVal = cleanCell(grid.cells(rowId, 36 + idx).getValue());
+        $('#FormEditQualityControl .qc-param-row').each(function() {
+            var $row = $(this);
+            var key = $row.attr('data-param-code');
+            var cached = rowDataCache[key];
+            if (!cached || !cached.shouldShow) {
+                $('#edit_top_' + key).val('');
+                $('#edit_middle_' + key).val('');
+                $('#edit_bottom_' + key).val('');
+                $('#edit_avg_' + key).val('');
+                $('#edit_method_' + key).val('');
+                $('#edit_internal_' + key).val('');
+                $('#edit_diff_' + key).text('-');
+                $('#edit_dev_' + key).text('-');
+                return;
+            }
 
-            $('#edit_top_' + key).val(topVal !== '' ? cnsFormatNumber(topVal, 2) : '');
-            $('#edit_middle_' + key).val(midVal !== '' ? cnsFormatNumber(midVal, 2) : '');
-            $('#edit_bottom_' + key).val(botVal !== '' ? cnsFormatNumber(botVal, 2) : '');
+            $('#edit_top_' + key).val(cached.topVal !== '' ? cnsFormatNumber(cached.topVal, 2) : '');
+            $('#edit_middle_' + key).val(cached.midVal !== '' ? cnsFormatNumber(cached.midVal, 2) : '');
+            $('#edit_bottom_' + key).val(cached.botVal !== '' ? cnsFormatNumber(cached.botVal, 2) : '');
 
             if (qcType === 'SURVEYOR') {
-                $('#edit_avg_' + key).val(avgVal !== '' ? cnsFormatNumber(avgVal, 2) : '');
+                $('#edit_avg_' + key).val(cached.avgVal !== '' ? cnsFormatNumber(cached.avgVal, 2) : '');
+                $('#edit_method_' + key).val(cached.methodVal);
+                $('#edit_internal_' + key).val(cached.hasInternal ? cnsFormatNumber(cached.internalVal, 2) : '');
+                calcEditSurveyorComparison(key);
             } else {
-                calcQcAverage(key, 'edit');
+                calcEditQcAverage(key);
+                $('#edit_method_' + key).val('');
+                $('#edit_internal_' + key).val('');
             }
         });
 
@@ -383,8 +644,6 @@
         var form = document.getElementById('QualityControlEditForm');
         var createdAt = form.Created_At.value;
         var qcType = form.QC_Type.value || 'INBOUND';
-        var qcCategory = form.QC_Category.value || 'EXTERNAL';
-        var kodeQc = form.Kode_QC ? form.Kode_QC.value : '';
 
         if (!createdAt) {
             swal('Perhatian', 'Tanggal Pemeriksaan wajib diisi', 'warning');
@@ -402,14 +661,29 @@
                 swal('Perhatian', 'Nomor Booking Confirmation wajib dipilih untuk QC Surveyor', 'warning');
                 return;
             }
-            var mandatoryParams = ['FFA_As_Palmitic', 'FFA_As_Oleic', 'Moisture', 'Impurities'];
-            for (var k = 0; k < mandatoryParams.length; k++) {
-                var sKey = mandatoryParams[k];
-                var sVal = $('#edit_avg_' + sKey).val();
-                if (sVal === '' || sVal === null || isNaN(cnsParseNumber(sVal, NaN))) {
-                    swal('Perhatian', 'Parameter ' + sKey.replace(/_/g, ' ') + ' pada kolom AVERAGE wajib diisi.', 'warning');
+            var missingParamName = null;
+            $('#FormEditQualityControl .qc-param-row').each(function() {
+                if (missingParamName !== null) {
                     return;
                 }
+                var $row = $(this);
+                if ($row.css('display') === 'none') {
+                    return;
+                }
+                var isActive = String($row.attr('data-is-active')) === '1';
+                var isMandatoryBasic = String($row.attr('data-mandatory-basic')) === '1';
+                if (!isActive || !isMandatoryBasic) {
+                    return;
+                }
+                var sKey = $row.attr('data-param-code');
+                var sVal = $('#edit_avg_' + sKey).val();
+                if (sVal === '' || sVal === null || isNaN(cnsParseNumber(sVal, NaN))) {
+                    missingParamName = $row.attr('data-param-name') || sKey.replace(/_/g, ' ');
+                }
+            });
+            if (missingParamName !== null) {
+                swal('Perhatian', 'Parameter ' + missingParamName + ' pada kolom COA Surveyor wajib diisi.', 'warning');
+                return;
             }
         }
 
@@ -418,7 +692,7 @@
             formData.set('Booking_ID', $('#edit_Surveyor_Booking_ID').val());
             formData.set('QC_Category', 'EXTERNAL');
         }
-        $(form).find('input.cns-decimal').each(function() {
+        $(form).find('input.cns-decimal:not(:disabled)').each(function() {
             var name = $(this).attr('name');
             if (name && $.trim($(this).val()) !== '') {
                 formData.set(name, cnsParseNumber($(this).val(), 0));

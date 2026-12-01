@@ -79,10 +79,18 @@ class CnsRoleController extends Controller
         $role = Role::findOrFail($roleId);
         $rolePermissionNames = $role->permissions->pluck('name')->toArray();
 
-        // Scope strictly to CNS module menus, exclude Position <= 2 (MS module root & SM menu induk)
+        // Scope strictly to CNS module menus; include Position > 2 and Position 2 items with a direct route
         $menus = DB::table('menu_lists')
             ->where('Modules', 'CNS')
-            ->where('Position', '>', 2)
+            ->where(function ($q) {
+                $q->where('Position', '>', 2)
+                    ->orWhere(function ($q2) {
+                        $q2->where('Position', 2)
+                            ->whereNotNull('Path_Loc')
+                            ->where('Path_Loc', '!=', '')
+                            ->where('Path_Loc', '!=', '#');
+                    });
+            })
             ->orderBy('Position', 'ASC')
             ->orderBy('Urutan', 'ASC')
             ->get();

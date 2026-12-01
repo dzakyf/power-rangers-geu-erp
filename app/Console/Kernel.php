@@ -36,6 +36,7 @@ class Kernel extends ConsoleKernel
         $schedule->command('sanctions:auto-expire')->dailyAt('00:01');
         $schedule->command('exit-clearance:sync-resigned')->dailyAt('00:05');
         $schedule->command('approval:check-sla')->hourly();
+        $schedule->command('cns:iscc-audit-h7-reminder')->dailyAt('08:00');
     }
 
     /**

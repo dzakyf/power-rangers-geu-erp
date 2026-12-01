@@ -212,6 +212,20 @@
 							</div>
 						</div>
 
+						<div class="col-12 col-md-6">
+							<div class="form-group">
+								<label for="approved_by">Approver</label>
+								<select name="approved_by" id="approved_by" class="text-black form-control shadow-sm">
+									<option value="">-- Pilih Approver --</option>
+									@foreach (($approvers ?? []) as $appr)
+										<option value="{{ $appr->id }}">
+											{{ $appr->Name ?? $appr->username }}{{ !empty($appr->Position) ? ' (' . $appr->Position . ')' : '' }}
+										</option>
+									@endforeach
+								</select>
+							</div>
+						</div>
+
 						<div class="col-12">
 							<div class="form-group">
 								<label for="Remarks">Remarks</label>

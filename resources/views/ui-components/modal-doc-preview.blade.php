@@ -172,10 +172,11 @@
         var href = $a.attr('href');
         if (!href || href === '#' || href.indexOf('javascript:') === 0) return;
         if ($a.hasClass('no-cns-preview') || $a.data('no-preview') || $a.attr('id') === 'globalCnsDocPreviewDownloadBtn') return;
+        if ($a.closest('.app-sidebar, .breadcrumb').length) return;
 
         var extMatch = href.match(/\.(pdf|jpe?g|png|docx?|webp)(\?.*)?$/i);
         var isDownloadRoute = href.match(/(-file|-download|\.download|-document|-bast|\/bast|bast|filevendor|filescontract|attachments?)/i);
-        var isPrintOrNav = href.match(/(\.print|-print|master-company|order-detail|users-cns|role-cns)/i);
+        var isPrintOrNav = href.match(/(\.print|-print|master-company|order-detail|users-cns|role-cns|cns-iscc-document-checklist(?!\/files\/))/i);
 
         if ((extMatch || isDownloadRoute) && !isPrintOrNav) {
             e.preventDefault();

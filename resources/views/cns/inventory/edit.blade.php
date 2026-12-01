@@ -1,16 +1,5 @@
 @php
-    $qcParameters = [
-        ['key' => 'FFA_As_Palmitic', 'label' => '1. FFA (As Palmitic)', 'unit' => '%', 'required' => false],
-        ['key' => 'FFA_As_Oleic',    'label' => '2. FFA (As Oleic)',    'unit' => '%', 'required' => false],
-        ['key' => 'Moisture',        'label' => '3. Moisture',          'unit' => '%', 'required' => false],
-        ['key' => 'Impurities',      'label' => '4. Impurities',        'unit' => '%', 'required' => false],
-        ['key' => 'Unsaponifiables', 'label' => '5. Unsaponifiables',   'unit' => '%', 'required' => false],
-        ['key' => 'Sulphur',         'label' => '6. Total Sulfur',      'unit' => 'ppm', 'required' => false],
-        ['key' => 'IV',              'label' => '7. Iodine Value (IV)', 'unit' => 'g I2/100g', 'required' => false],
-        ['key' => 'Total_Chlorides', 'label' => '8. Chlorides',         'unit' => 'ppm', 'required' => false],
-        ['key' => 'Phosphorus',      'label' => '9. Phosphorus',        'unit' => 'ppm', 'required' => false],
-        ['key' => 'Total_Metals',    'label' => '10. Total Metals',     'unit' => 'ppm', 'required' => false],
-    ];
+    $allQcParameters = $allQcParameters ?? app(\App\Services\CNS\QcParameterService::class)->getAllParameters();
 @endphp
 <div id="FormEditStock" class="mt-3" style="display:none;">
     <div class="cns-section-header">EDIT UCO TRACKING</div>
@@ -127,47 +116,87 @@
                     </div>
                     <div class="col-lg-8 mb-3">
                         <div class="form-group">
-                            <label class="font-weight-bold">QC Inbound</label>
-                            <p class="text-muted small mb-2">Parameter hasil uji laboratorium (TOP, MIDDLE, BOTTOM, dan AVERAGE).</p>
+                            <label class="font-weight-bold">QC Inbound (Internal)</label>
+                            <p class="text-muted small mb-2">Parameter hasil uji laboratorium internal (TOP, MIDDLE, BOTTOM, dan AVERAGE) beserta batas toleransi.</p>
 
                             <div class="table-responsive">
-                                <table class="table table-bordered table-striped text-center align-middle" style="background-color:#fff;">
+                                <table id="edit_qc_inbound_table" class="table table-bordered table-striped text-center align-middle mb-2" style="background-color:#fff;">
                                     <thead class="thead-light">
                                         <tr>
-                                            <th style="width:36%;text-align:left;vertical-align:middle;">Parameter QC</th>
-                                            <th style="width:16%;vertical-align:middle;">TOP</th>
-                                            <th style="width:16%;vertical-align:middle;">MIDDLE</th>
-                                            <th style="width:16%;vertical-align:middle;">BOTTOM</th>
-                                            <th style="width:16%;vertical-align:middle;background-color:#e8f4f8;">AVERAGE</th>
+                                            <th style="width:28%;text-align:left;vertical-align:middle;">Parameter QC</th>
+                                            <th style="width:12%;vertical-align:middle;">TOP</th>
+                                            <th style="width:12%;vertical-align:middle;">MIDDLE</th>
+                                            <th style="width:12%;vertical-align:middle;">BOTTOM</th>
+                                            <th style="width:13%;vertical-align:middle;background-color:#e8f4f8;">AVERAGE</th>
+                                            <th style="width:13%;vertical-align:middle;">Toleransi</th>
+                                            <th style="width:10%;vertical-align:middle;">Status</th>
                                         </tr>
                                     </thead>
                                     <tbody>
-                                        @foreach($qcParameters as $param)
-                                        <tr>
+                                        @foreach($allQcParameters as $idx => $param)
+                                        @php
+                                            $isActiveParam = (bool) ($param->is_active ?? true);
+                                            $tolMin = $param->tolerance_min ?? null;
+                                            $tolMax = $param->tolerance_max ?? null;
+                                            $tolUnit = $param->unit ?? '';
+                                            if ($tolMin !== null && $tolMax !== null) {
+                                                $tolLabel = number_format((float) $tolMin, 2) . ' - ' . number_format((float) $tolMax, 2) . $tolUnit;
+                                            } elseif ($tolMax !== null) {
+                                                $tolLabel = number_format((float) $tolMax, 2) . $tolUnit;
+                                            } elseif ($tolMin !== null) {
+                                                $tolLabel = number_format((float) $tolMin, 2) . $tolUnit;
+                                            } else {
+                                                $tolLabel = '-';
+                                            }
+                                        @endphp
+                                        <tr class="inv-edit-param-row"
+                                            data-qc-param-code="{{ $param->code }}"
+                                            data-param-code="{{ $param->code }}"
+                                            data-param-name="{{ $param->name }}"
+                                            data-tol-min="{{ $tolMin !== null ? (float) $tolMin : '' }}"
+                                            data-tol-max="{{ $tolMax !== null ? (float) $tolMax : '' }}"
+                                            data-is-active="{{ $isActiveParam ? '1' : '0' }}"
+                                            @if(!$isActiveParam) style="display:none;" @endif>
                                             <td class="text-left font-weight-bold" style="vertical-align:middle;">
-                                                {{ $param['label'] }} <span class="badge badge-light text-secondary border ml-1">{{ $param['unit'] }}</span>
+                                                {{ $idx + 1 }}. {{ $param->name }}
+                                                @if(!empty($param->unit))
+                                                    <span class="badge bg-success text-secondary border ml-1">{{ $param->unit }}</span>
+                                                @endif
+                                                @if(!$isActiveParam)
+                                                    <span class="badge bg-secondary ml-1">Nonaktif</span>
+                                                @endif
                                             </td>
                                             <td>
-                                                <input type="text" inputmode="decimal" name="top_{{ $param['key'] }}" id="edit_top_{{ $param['key'] }}"
-                                                       class="text-black form-control text-right cns-decimal" oninput="calcInventoryQcAverage('{{ $param['key'] }}', 'edit')" />
+                                                <input type="text" inputmode="decimal" name="top_{{ $param->code }}" id="edit_top_{{ $param->code }}"
+                                                       class="text-black form-control text-right cns-decimal" oninput="onEditQcInput('{{ $param->code }}')"
+                                                       @if(!$isActiveParam) disabled @endif />
                                             </td>
                                             <td>
-                                                <input type="text" inputmode="decimal" name="middle_{{ $param['key'] }}" id="edit_middle_{{ $param['key'] }}"
-                                                       class="text-black form-control text-right cns-decimal" oninput="calcInventoryQcAverage('{{ $param['key'] }}', 'edit')" />
+                                                <input type="text" inputmode="decimal" name="middle_{{ $param->code }}" id="edit_middle_{{ $param->code }}"
+                                                       class="text-black form-control text-right cns-decimal" oninput="onEditQcInput('{{ $param->code }}')"
+                                                       @if(!$isActiveParam) disabled @endif />
                                             </td>
                                             <td>
-                                                <input type="text" inputmode="decimal" name="bottom_{{ $param['key'] }}" id="edit_bottom_{{ $param['key'] }}"
-                                                       class="text-black form-control text-right cns-decimal" oninput="calcInventoryQcAverage('{{ $param['key'] }}', 'edit')" />
+                                                <input type="text" inputmode="decimal" name="bottom_{{ $param->code }}" id="edit_bottom_{{ $param->code }}"
+                                                       class="text-black form-control text-right cns-decimal" oninput="onEditQcInput('{{ $param->code }}')"
+                                                       @if(!$isActiveParam) disabled @endif />
                                             </td>
                                             <td>
-                                                <input type="text" id="edit_avg_{{ $param['key'] }}" class="text-black form-control text-right font-weight-bold"
-                                                       readonly style="background-color:#f0f8ff;" placeholder="-" />
+                                                <input type="text" id="edit_avg_{{ $param->code }}" class="text-black form-control text-right font-weight-bold"
+                                                       readonly style="background-color:#f0f8ff;" placeholder="-"
+                                                       @if(!$isActiveParam) disabled @endif />
+                                            </td>
+                                            <td class="small text-black" style="vertical-align:middle;font-size=1rem;">{{ $tolLabel }}</td>
+                                            <td style="vertical-align:middle;">
+                                                <span id="edit_qc_status_{{ $param->code }}" class="badge bg-success text-muted border cns-qc-param-status">-</span>
                                             </td>
                                         </tr>
                                         @endforeach
                                     </tbody>
                                 </table>
                             </div>
+
+                            @include('cns.inventory.partials.inbound-qc-decision', ['prefix' => 'edit'])
                         </div>
                     </div>
                 </div>
@@ -182,10 +211,19 @@
 @include('cns.inventory.partials.tank-capacity-helper')
 <script>
     var editOriginalTankState = { tank: '', type: 'inbound', qty: 0 };
-    var inventoryQcParamKeys = [
-        'FFA_As_Palmitic', 'FFA_As_Oleic', 'Moisture', 'Impurities', 'Unsaponifiables', 'Sulphur',
-        'IV', 'Total_Chlorides', 'Phosphorus', 'Total_Metals'
-    ];
+    var inventoryQcParamKeys = @json($allQcParameters->pluck('code')->values());
+
+    function getInventoryQcLevelValue(qcObj, level, code) {
+        var item = (qcObj && qcObj[level]) ? qcObj[level] : {};
+        var val = item[code];
+        if ((val === undefined || val === null || val === '') && code === 'Moisture' && item.MC !== undefined) {
+            val = item.MC;
+        }
+        if ((val === undefined || val === null || val === '') && code === 'Impurities' && item.IMP !== undefined) {
+            val = item.IMP;
+        }
+        return (val !== undefined && val !== null && val !== '') ? val : null;
+    }
 
     function calcInventoryQcAverage(paramKey, prefix) {
         prefix = prefix || 'edit';
@@ -205,6 +243,13 @@
             avgTarget.val(cnsFormatNumber(avg, 2));
         } else {
             avgTarget.val('');
+        }
+    }
+
+    function onEditQcInput(paramKey) {
+        calcInventoryQcAverage(paramKey, 'edit');
+        if (typeof window.cnsEvaluateInternalQc === 'function') {
+            window.cnsEvaluateInternalQc('edit', true);
         }
     }
 
@@ -307,26 +352,39 @@
             $('#edit_mov_imp').val(row.Movement_IMP !== null && row.Movement_IMP !== undefined && row.Movement_IMP !== '' ? cnsFormatNumber(row.Movement_IMP, 2) : '');
 
             var qc = row.qc || {};
-            ['top', 'middle', 'bottom'].forEach(function(type) {
-                var item = qc[type] || {};
-                inventoryQcParamKeys.forEach(function(key) {
-                    var el = document.getElementById('edit_' + type + '_' + key);
-                    if (el) {
-                        var val = item[key] ?? '';
-                        if (key === 'Moisture' && (val === '' || val === null) && item.MC !== undefined) {
-                            val = item.MC;
-                        }
-                        if (key === 'Impurities' && (val === '' || val === null) && item.IMP !== undefined) {
-                            val = item.IMP;
-                        }
-                        el.value = (val !== '' && val !== null && val !== undefined) ? cnsFormatNumber(val, 2) : '';
+            $('#StockEditForm tr.inv-edit-param-row').each(function() {
+                var $tr = $(this);
+                var code = String($tr.attr('data-param-code') || '');
+                var isActive = String($tr.attr('data-is-active')) === '1';
+
+                var topVal = getInventoryQcLevelValue(qc, 'top', code);
+                var midVal = getInventoryQcLevelValue(qc, 'middle', code);
+                var botVal = getInventoryQcLevelValue(qc, 'bottom', code);
+                var avgVal = getInventoryQcLevelValue(qc, 'average', code);
+
+                var hasRecorded = (topVal !== null || midVal !== null || botVal !== null || avgVal !== null);
+                var shouldShow = isActive || hasRecorded;
+
+                $tr.find('input').prop('disabled', !shouldShow);
+                if (shouldShow) {
+                    $tr.show();
+                    $('#edit_top_' + code).val(topVal !== null ? cnsFormatNumber(topVal, 2) : '');
+                    $('#edit_middle_' + code).val(midVal !== null ? cnsFormatNumber(midVal, 2) : '');
+                    $('#edit_bottom_' + code).val(botVal !== null ? cnsFormatNumber(botVal, 2) : '');
+                    calcInventoryQcAverage(code, 'edit');
+                    if (topVal === null && midVal === null && botVal === null && avgVal !== null) {
+                        $('#edit_avg_' + code).val(cnsFormatNumber(avgVal, 2));
                     }
-                });
+                } else {
+                    $tr.find('input').val('');
+                    $tr.hide();
+                }
             });
 
-            inventoryQcParamKeys.forEach(function(key) {
-                calcInventoryQcAverage(key, 'edit');
-            });
+            if (typeof window.cnsEvaluateInternalQc === 'function') {
+                window.cnsEvaluateInternalQc('edit', false);
+                window.cnsSetMovementQcDecision('edit', row.QC_Movement_Status, row.QC_Movement_Rejection_Reason);
+            }
 
             $('#FormEditStock').show();
         }).fail(function() {
@@ -360,6 +418,13 @@
             swal('Perhatian', 'Transaction Date wajib diisi', 'warning');
             return;
         }
+        if (typeof window.cnsValidateMovementQcDecision === 'function') {
+            var movQcCheck = window.cnsValidateMovementQcDecision('edit');
+            if (!movQcCheck.ok) {
+                swal('Perhatian', movQcCheck.message, 'warning');
+                return;
+            }
+        }
 
         var overflowResult = window.cnsValidateAndCollectOverflow(
             $('#edit_tank_overflow_container'),
@@ -375,7 +440,7 @@
             if (overflowResult.allocations && overflowResult.allocations.length > 0) {
                 formData.set('overflow_allocations', JSON.stringify(overflowResult.allocations));
             }
-            $(form).find('input.cns-decimal').each(function() {
+            $(form).find('input.cns-decimal:not(:disabled)').each(function() {
                 var name = $(this).attr('name');
                 if (name && $.trim($(this).val()) !== '') {
                     formData.set(name, cnsParseNumber($(this).val(), 0));
@@ -447,10 +512,21 @@
     function closeEditStock() {
         $('#FormEditStock').hide();
         $('#StockEditForm')[0].reset();
+        $('#StockEditForm tr.inv-edit-param-row').each(function() {
+            var $tr = $(this);
+            if (String($tr.attr('data-is-active')) !== '1') {
+                $tr.hide().find('input').val('').prop('disabled', true);
+            } else {
+                $tr.show().find('input').prop('disabled', false);
+            }
+        });
         $('#edit_Asal_Warehouse').val('').trigger('change');
         $('#edit_inbound_adjustment_alert').hide().empty();
         $('#edit_tank_capacity_info').hide().empty();
         $('#edit_tank_overflow_container').hide().empty();
+        if (typeof window.cnsResetMovementQcDecision === 'function') {
+            window.cnsResetMovementQcDecision('edit');
+        }
         editOriginalTankState = { tank: '', type: 'inbound', qty: 0 };
     }
 

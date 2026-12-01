@@ -101,6 +101,33 @@
     {{-- TAB 1: Contract Allocation & Volume Planning --}}
     <div class="tab-pane fade show active" id="tab-allocation" role="tabpanel" aria-labelledby="tab-allocation-link">
         <div class="card cns-card mb-3">
+            <div class="card-header py-2 d-flex justify-content-between align-items-center flex-wrap" style="gap: 0.5rem;">
+                <h6 class="card-title mb-0 font-weight-bold">Monthly Volume Allocation (Kuota Bulanan)</h6>
+                <div class="d-flex align-items-center flex-wrap" style="gap: 0.75rem;">
+                    <div class="small text-muted">
+                        Periode: <strong id="quota_active_month_label">{{ $active_quota['period_month'] ?? date('Y-m') }}</strong> |
+                        Total Alokasi: <strong id="quota_total_label">{{ number_format($active_quota['total_volume_mt'] ?? 0, 2) }} MT</strong> |
+                        Teralokasi: <strong id="quota_allocated_label">{{ number_format($active_quota['allocated_mt'] ?? 0, 2) }} MT</strong> |
+                        Tercapai: <strong id="quota_achieved_label" class="text-success">{{ number_format($active_quota['achieved_mt'] ?? 0, 2) }} MT ({{ number_format($active_quota['achieved_pct'] ?? 0, 1) }}%)</strong> |
+                        Sisa: <strong id="quota_remaining_label">{{ number_format($active_quota['remaining_mt'] ?? 0, 2) }} MT</strong>
+                    </div>
+                    @can('cns.product_allocation.create')
+                    <button type="button" class="btn btn-sm btn-primary" id="btn_open_quota_modal">+ Set Kuota Bulanan</button>
+                    @endcan
+                </div>
+            </div>
+            <div class="card-body py-2">
+                @php
+                    $achievedPct = (float) ($active_quota['achieved_pct'] ?? 0);
+                    $achievedBarWidth = min(100, max(0, $achievedPct));
+                @endphp
+                <div class="progress mb-0" style="height: 8px;">
+                    <div id="quota_progress_bar" class="progress-bar bg-success" role="progressbar" style="width: {{ $achievedBarWidth }}%;" aria-valuenow="{{ $achievedPct }}" aria-valuemin="0" aria-valuemax="100"></div>
+                </div>
+            </div>
+        </div>
+
+        <div class="card cns-card mb-3">
             <div class="card-body py-3">
                 <div class="row align-items-end">
                     <div class="col-md-2 col-sm-6 mb-2 mb-md-0">
@@ -292,6 +319,12 @@
                         @endforeach
                     </select>
                 </div>
+                <div class="form-group mb-2">
+                    <label class="small font-weight-bold">Booking Confirmation (BC) <span class="text-danger">*</span></label>
+                    <select id="alloc_booking_id" class="text-black form-control form-control-sm" required>
+                        <option value="">-- Pilih Booking Confirmation (BC) --</option>
+                    </select>
+                </div>
                 <div class="row">
                     <div class="col-md-6 form-group mb-2">
                         <label class="small font-weight-bold">Produk / Grade <span class="text-danger">*</span></label>
@@ -300,6 +333,31 @@
                     <div class="col-md-6 form-group mb-2">
                         <label class="small font-weight-bold">Periode (Bulan) <span class="text-danger">*</span></label>
                         <input type="month" id="alloc_period_month" class="text-black form-control form-control-sm" value="{{ date('Y-m') }}" required>
+                    </div>
+                </div>
+                <div class="row">
+                    <div class="col-md-6 form-group mb-2">
+                        <label class="small font-weight-bold">Bulan Stuffing <span class="text-danger">*</span></label>
+                        <input type="month" id="alloc_stuffing_month" class="text-black form-control form-control-sm" required>
+                    </div>
+                    <div class="col-md-6 form-group mb-2">
+                        <label class="small font-weight-bold">Minggu Stuffing (Week) <span class="text-danger">*</span></label>
+                        <select id="alloc_stuffing_week" class="text-black form-control form-control-sm" required>
+                            <option value="">-- Pilih Minggu --</option>
+                            @for($w = 1; $w <= 5; $w++)
+                                <option value="{{ $w }}">Week {{ $w }}</option>
+                            @endfor
+                        </select>
+                    </div>
+                </div>
+                <div class="row">
+                    <div class="col-md-6 form-group mb-2">
+                        <label class="small font-weight-bold">Tanggal Mulai Stuffing</label>
+                        <input type="date" id="alloc_stuffing_start_date" class="text-black form-control form-control-sm">
+                    </div>
+                    <div class="col-md-6 form-group mb-2">
+                        <label class="small font-weight-bold">Tanggal Selesai Stuffing</label>
+                        <input type="date" id="alloc_stuffing_end_date" class="text-black form-control form-control-sm">
                     </div>
                 </div>
                 <div class="row">
@@ -320,6 +378,37 @@
             <div class="modal-footer">
                 <button type="button" id="btn_cancel_modal" class="btn btn-sm btn-secondary" data-bs-dismiss="modal" data-dismiss="modal">Batal</button>
                 <button type="submit" class="btn btn-sm btn-primary" id="btn_save_allocation">Simpan</button>
+            </div>
+        </form>
+    </div>
+</div>
+
+<div class="modal fade" id="monthlyQuotaModal" tabindex="-1" role="dialog" aria-hidden="true">
+    <div class="modal-dialog" role="document">
+        <form id="monthlyQuotaForm" class="modal-content">
+            <div class="modal-header">
+                <h5 class="modal-title">Set Monthly Volume Allocation (Kuota Bulanan)</h5>
+                <button type="button" id="btn_close_quota_modal_x" class="close" data-bs-dismiss="modal" data-dismiss="modal" aria-label="Close">
+                    <span aria-hidden="true">&times;</span>
+                </button>
+            </div>
+            <div class="modal-body">
+                <div class="form-group">
+                    <label class="small font-weight-bold">Periode Bulan (YYYY-MM) <span class="text-danger">*</span></label>
+                    <input type="month" id="quota_period_month" class="text-black form-control form-control-sm" value="{{ $active_quota['period_month'] ?? date('Y-m') }}" required>
+                </div>
+                <div class="form-group">
+                    <label class="small font-weight-bold">Total Alokasi Volume (MT) <span class="text-danger">*</span></label>
+                    <input type="number" step="0.001" min="0" id="quota_total_volume_mt" class="text-black form-control form-control-sm" value="{{ $active_quota['total_volume_mt'] ?? 0 }}" required>
+                </div>
+                <div class="form-group mb-0">
+                    <label class="small font-weight-bold">Catatan</label>
+                    <input type="text" id="quota_notes" class="text-black form-control form-control-sm" maxlength="255" value="{{ $active_quota['notes'] ?? '' }}" placeholder="Opsional">
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button type="button" id="btn_cancel_quota_modal" class="btn btn-sm btn-secondary" data-bs-dismiss="modal" data-dismiss="modal">Batal</button>
+                <button type="submit" class="btn btn-sm btn-primary" id="btn_save_monthly_quota">Simpan</button>
             </div>
         </form>
     </div>
@@ -434,6 +523,14 @@
             document.getElementById('kpi_planned_mt').textContent = fmtNum(data.kpis.total_planned_mt, 2);
             document.getElementById('kpi_shipped_mt').textContent = fmtNum(data.kpis.total_shipped_mt, 2);
             document.getElementById('kpi_remaining_mt').textContent = fmtNum(data.kpis.total_remaining_mt, 2);
+            if (data.monthly_quotas) {
+                monthlyQuotas = data.monthly_quotas;
+            }
+            if (data.active_quota) {
+                activeQuota = data.active_quota;
+                document.getElementById('quota_period_month').value = activeQuota.period_month;
+                updateQuotaBanner(activeQuota.period_month);
+            }
         });
     };
 
@@ -484,45 +581,171 @@
         UpcomingGrid.setSizes();
     });
 
-    function showModal() {
-        var el = document.getElementById('allocationModal');
+    function toggleModalById(id, open) {
+        var el = document.getElementById(id);
+        if (!el) return;
         if (window.bootstrap && window.bootstrap.Modal) {
-            window.bootstrap.Modal.getOrCreateInstance(el).show();
+            var inst = window.bootstrap.Modal.getOrCreateInstance(el);
+            open ? inst.show() : inst.hide();
         } else if (window.jQuery && window.jQuery.fn.modal) {
-            window.jQuery(el).modal('show');
+            window.jQuery(el).modal(open ? 'show' : 'hide');
         } else {
-            el.classList.add('show');
-            el.style.display = 'block';
+            el.classList.toggle('show', open);
+            el.style.display = open ? 'block' : 'none';
         }
     }
 
-    function hideModal() {
-        var el = document.getElementById('allocationModal');
-        if (window.bootstrap && window.bootstrap.Modal) {
-            window.bootstrap.Modal.getOrCreateInstance(el).hide();
-        } else if (window.jQuery && window.jQuery.fn.modal) {
-            window.jQuery(el).modal('hide');
-        } else {
-            el.classList.remove('show');
-            el.style.display = 'none';
-        }
-    }
+    function showModal() { toggleModalById('allocationModal', true); }
+    function hideModal() { toggleModalById('allocationModal', false); }
 
     document.getElementById('btn_close_modal_x').addEventListener('click', hideModal);
     document.getElementById('btn_cancel_modal').addEventListener('click', hideModal);
+    document.getElementById('btn_close_quota_modal_x').addEventListener('click', function () { toggleModalById('monthlyQuotaModal', false); });
+    document.getElementById('btn_cancel_quota_modal').addEventListener('click', function () { toggleModalById('monthlyQuotaModal', false); });
 
     function openModal(alloc, presetContractId) {
+        var contractId = alloc ? alloc.contract_id : (presetContractId || '');
         document.getElementById('alloc_id').value = alloc ? alloc.id : '';
         document.getElementById('allocationModalTitle').textContent = alloc
             ? 'Edit Product Allocation & Volume Plan'
             : 'Tambah Product Allocation & Volume Plan';
-        document.getElementById('alloc_contract_id').value = alloc ? alloc.contract_id : (presetContractId || '');
+        document.getElementById('alloc_contract_id').value = contractId;
+        populateBookingOptions(contractId, alloc ? (alloc.booking_id || '') : '');
         document.getElementById('alloc_product_name').value = alloc ? alloc.product_name : '';
-        document.getElementById('alloc_period_month').value = alloc ? alloc.period_month : '{{ date("Y-m") }}';
+        document.getElementById('alloc_period_month').value = alloc ? alloc.period_month : (document.getElementById('quota_period_month').value || '{{ date("Y-m") }}');
+        document.getElementById('alloc_stuffing_month').value = alloc ? (alloc.stuffing_month || '') : '';
+        document.getElementById('alloc_stuffing_week').value = alloc ? (alloc.stuffing_week || '') : '';
+        document.getElementById('alloc_stuffing_start_date').value = alloc ? (alloc.stuffing_start_date || '') : '';
+        document.getElementById('alloc_stuffing_end_date').value = alloc ? (alloc.stuffing_end_date || '') : '';
         document.getElementById('alloc_planned_mt').value = alloc ? alloc.planned_mt : '';
         document.getElementById('alloc_planned_containers').value = alloc ? alloc.planned_containers : 0;
         document.getElementById('alloc_notes').value = alloc ? (alloc.notes || '') : '';
         showModal();
+    }
+
+    var contractOptions = @json($contract_options);
+    var monthlyQuotas = @json($monthly_quotas);
+    var activeQuota = @json($active_quota);
+
+    function populateBookingOptions(contractId, selectedBookingId) {
+        var select = document.getElementById('alloc_booking_id');
+        select.innerHTML = '<option value="">-- Pilih Booking Confirmation (BC) --</option>';
+        var found = contractOptions.find(function (c) { return String(c.id) === String(contractId); });
+        if (found && Array.isArray(found.bookings)) {
+            found.bookings.forEach(function (b) {
+                var opt = document.createElement('option');
+                opt.value = b.id;
+                opt.textContent = (b.label ? b.label + ' — ' : '') + b.booking_no;
+                if (String(b.id) === String(selectedBookingId)) opt.selected = true;
+                select.appendChild(opt);
+            });
+        }
+    }
+
+    function updateQuotaBanner(periodMonth) {
+        var q = monthlyQuotas.find(function (item) { return item.period_month === periodMonth; });
+        if (!q && activeQuota && activeQuota.period_month === periodMonth) {
+            q = activeQuota;
+        }
+        var total = q ? Number(q.total_volume_mt || 0) : 0;
+        var allocated = q ? Number(q.allocated_mt || 0) : 0;
+        var achieved = q ? Number(q.achieved_mt || 0) : 0;
+        var achievedPct = q ? Number(q.achieved_pct || 0) : 0;
+        var remaining = q ? Number(q.remaining_mt || 0) : 0;
+        var barWidth = Math.min(100, Math.max(0, achievedPct));
+
+        document.getElementById('quota_active_month_label').textContent = periodMonth;
+        document.getElementById('quota_total_volume_mt').value = total;
+        document.getElementById('quota_notes').value = q ? (q.notes || '') : '';
+        document.getElementById('quota_total_label').textContent = fmtNum(total, 2) + ' MT';
+        document.getElementById('quota_allocated_label').textContent = fmtNum(allocated, 2) + ' MT';
+        document.getElementById('quota_achieved_label').textContent = fmtNum(achieved, 2) + ' MT (' + fmtNum(achievedPct, 1) + '%)';
+        document.getElementById('quota_remaining_label').textContent = fmtNum(remaining, 2) + ' MT';
+
+        var bar = document.getElementById('quota_progress_bar');
+        if (bar) {
+            bar.style.width = barWidth + '%';
+            bar.setAttribute('aria-valuenow', achievedPct);
+        }
+    }
+
+    function notifyUser(title, message, icon) {
+        if (typeof swal === 'function') {
+            swal(title, message, icon);
+        } else {
+            alert(message);
+        }
+    }
+
+    function fillQuotaModalFields(periodMonth) {
+        var q = monthlyQuotas.find(function (item) { return item.period_month === periodMonth; });
+        if (!q && activeQuota && activeQuota.period_month === periodMonth) {
+            q = activeQuota;
+        }
+        document.getElementById('quota_total_volume_mt').value = q ? Number(q.total_volume_mt || 0) : 0;
+        document.getElementById('quota_notes').value = q ? (q.notes || '') : '';
+    }
+
+    document.getElementById('alloc_contract_id').addEventListener('change', function () {
+        populateBookingOptions(this.value, '');
+    });
+
+    document.getElementById('quota_period_month').addEventListener('change', function () {
+        fillQuotaModalFields(this.value);
+    });
+
+    var openQuotaModalBtn = document.getElementById('btn_open_quota_modal');
+    if (openQuotaModalBtn) {
+        openQuotaModalBtn.addEventListener('click', function () {
+            var targetMonth = (activeQuota && activeQuota.period_month) ? activeQuota.period_month : '{{ date("Y-m") }}';
+            document.getElementById('quota_period_month').value = targetMonth;
+            fillQuotaModalFields(targetMonth);
+            toggleModalById('monthlyQuotaModal', true);
+        });
+    }
+
+    var quotaForm = document.getElementById('monthlyQuotaForm');
+    if (quotaForm) {
+        quotaForm.addEventListener('submit', function (e) {
+            e.preventDefault();
+            var saveBtn = document.getElementById('btn_save_monthly_quota');
+            if (saveBtn) saveBtn.disabled = true;
+            fetch('{{ route("cns-product-allocation.monthly-quota") }}', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'X-CSRF-TOKEN': csrfToken,
+                    'Accept': 'application/json'
+                },
+                body: JSON.stringify({
+                    period_month: document.getElementById('quota_period_month').value,
+                    total_volume_mt: document.getElementById('quota_total_volume_mt').value,
+                    notes: document.getElementById('quota_notes').value
+                })
+            })
+            .then(function (r) {
+                if (!r.ok) return r.json().then(function (err) { throw err; });
+                return r.json();
+            })
+            .then(function (res) {
+                toggleModalById('monthlyQuotaModal', false);
+                notifyUser('Berhasil', (res && res.message) ? res.message : 'Alokasi volume bulanan berhasil disimpan.', 'success');
+                return fetch('{{ route("cns-product-allocation.data") }}', { headers: { 'Accept': 'application/json' } })
+                    .then(function (r) { return r.json(); })
+                    .then(function (d) {
+                        monthlyQuotas = d.monthly_quotas || [];
+                        activeQuota = d.active_quota || activeQuota;
+                        updateQuotaBanner((activeQuota && activeQuota.period_month) ? activeQuota.period_month : document.getElementById('quota_period_month').value);
+                    });
+            })
+            .catch(function (err) {
+                var msg = (err && err.errors) ? Object.values(err.errors).flat().join(' ') : ((err && err.message) || 'Gagal menyimpan kuota bulanan.');
+                notifyUser('Error', msg, 'error');
+            })
+            .finally(function () {
+                if (saveBtn) saveBtn.disabled = false;
+            });
+        });
     }
 
     ['filter_status', 'filter_buyer', 'filter_period', 'filter_product'].forEach(function (id) {
@@ -532,7 +755,7 @@
     document.getElementById('btn_reset_filter').addEventListener('click', function () {
         document.getElementById('filter_status').value = 'all';
         document.getElementById('filter_buyer').value = 'all';
-        document.getElementById('filter_period').value = '';
+        document.getElementById('filter_period').value = '{{ date("Y-m") }}';
         document.getElementById('filter_product').value = 'all';
         reloadAllocation();
     });
@@ -574,31 +797,52 @@
         });
     }
 
+    // Capture phase so DHTMLX Grid's cancelBubble / row click handler cannot swallow badge button clicks.
     document.addEventListener('click', function (e) {
-        if (e.target.closest('.btn-edit-alloc')) {
-            var editBtn = e.target.closest('.btn-edit-alloc');
+        var editBtn = e.target.closest('.btn-edit-alloc');
+        if (editBtn) {
+            e.preventDefault();
+            e.stopPropagation();
             openModal(JSON.parse(editBtn.getAttribute('data-alloc')), '');
-        } else if (e.target.closest('.btn-delete-alloc')) {
-            var delBtn = e.target.closest('.btn-delete-alloc');
+            return;
+        }
+        var delBtn = e.target.closest('.btn-delete-alloc');
+        if (delBtn) {
+            e.preventDefault();
+            e.stopPropagation();
             if (!confirm('Hapus alokasi produk ini?')) return;
-            fetch('{{ url("cns-product-allocation") }}/' + delBtn.getAttribute('data-id') + '/delete', {
+            var deleteUrl = '{{ route("cns-product-allocation.destroy", ["id" => "__ID__"]) }}'.replace('__ID__', delBtn.getAttribute('data-id'));
+            fetch(deleteUrl, {
                 method: 'POST',
                 headers: { 'X-CSRF-TOKEN': csrfToken, 'Accept': 'application/json' }
-            }).then(function () { refreshAll(); });
+            })
+            .then(function (r) {
+                if (!r.ok) return r.json().then(function (err) { throw err; });
+                return r.json();
+            })
+            .then(function () { refreshAll(); })
+            .catch(function (err) {
+                alert((err && err.message) ? err.message : 'Gagal menghapus alokasi produk.');
+            });
         }
-    });
+    }, true);
 
     document.getElementById('allocationForm').addEventListener('submit', function (e) {
         e.preventDefault();
         var id = document.getElementById('alloc_id').value;
         var url = id
-            ? '{{ url("cns-product-allocation") }}/' + id + '/update'
+            ? '{{ route("cns-product-allocation.update", ["id" => "__ID__"]) }}'.replace('__ID__', id)
             : '{{ route("cns-product-allocation.store") }}';
 
         var payload = {
             contract_id: document.getElementById('alloc_contract_id').value,
+            booking_id: document.getElementById('alloc_booking_id').value || null,
             product_name: document.getElementById('alloc_product_name').value,
             period_month: document.getElementById('alloc_period_month').value,
+            stuffing_month: document.getElementById('alloc_stuffing_month').value || null,
+            stuffing_week: document.getElementById('alloc_stuffing_week').value || null,
+            stuffing_start_date: document.getElementById('alloc_stuffing_start_date').value || null,
+            stuffing_end_date: document.getElementById('alloc_stuffing_end_date').value || null,
             planned_mt: document.getElementById('alloc_planned_mt').value,
             planned_containers: document.getElementById('alloc_planned_containers').value || 0,
             notes: document.getElementById('alloc_notes').value

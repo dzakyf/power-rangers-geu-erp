@@ -355,14 +355,101 @@ class UCOController extends Controller
         return;
     }
 
+    protected function qcParameterService(): \App\Services\CNS\QcParameterService
+    {
+        return app(\App\Services\CNS\QcParameterService::class);
+    }
+
     public function trackExportedStockIndex()
     {
-        return view('cns.inventory.index');
+        $qcService = $this->qcParameterService();
+
+        return view('cns.inventory.index', [
+            'qcParameters'         => $qcService->getActiveParameters(),
+            'allQcParameters'      => $qcService->getAllParameters(),
+            'movementQcTolerances' => $this->getMovementQcTolerances(),
+        ]);
     }
 
     public function trackExportedStockCreatePage()
     {
-        return view('cns.inventory.create');
+        return view('cns.inventory.create', [
+            'qcParameters'         => $this->qcParameterService()->getActiveParameters(),
+            'movementQcTolerances' => $this->getMovementQcTolerances(),
+        ]);
+    }
+
+    protected function getMovementQcTolerances(): array
+    {
+        $defaults = [
+            'FFA' => ['min' => null, 'max' => null],
+            'MC'  => ['min' => null, 'max' => null],
+            'IMP' => ['min' => null, 'max' => null],
+        ];
+
+        try {
+            if (!\Illuminate\Support\Facades\Schema::hasTable('cns_qc_parameters') ||
+                !\Illuminate\Support\Facades\Schema::hasColumn('cns_qc_parameters', 'tolerance_max')) {
+                return $defaults;
+            }
+
+            $params = \App\CnsQcParameter::whereIn('code', ['FFA_As_Palmitic', 'Moisture', 'Impurities'])
+                ->get()
+                ->keyBy('code');
+
+            $map = [
+                'FFA' => 'FFA_As_Palmitic',
+                'MC'  => 'Moisture',
+                'IMP' => 'Impurities',
+            ];
+
+            foreach ($map as $key => $code) {
+                if (isset($params[$code])) {
+                    $p = $params[$code];
+                    $defaults[$key] = [
+                        'min' => $p->tolerance_min !== null ? (float) $p->tolerance_min : null,
+                        'max' => $p->tolerance_max !== null ? (float) $p->tolerance_max : null,
+                    ];
+                }
+            }
+        } catch (\Throwable $e) {
+            // Keep empty bounds when master table is unavailable.
+        }
+
+        return $defaults;
+    }
+
+    protected function validateMovementQcDecision(Request $r)
+    {
+        $rawStatus = strtoupper(trim((string) $r->input('QC_Movement_Status', '')));
+        $reason = trim((string) $r->input('QC_Movement_Rejection_Reason', ''));
+
+        if ($rawStatus === '') {
+            return [null, null];
+        }
+
+        if (!in_array($rawStatus, ['ACCEPTED', 'REJECTED'], true)) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Status QC Movement harus ACCEPTED atau REJECTED.',
+            ], 422);
+        }
+
+        if ($rawStatus === 'REJECTED' && $reason === '') {
+            return response()->json([
+                'success' => false,
+                'message' => 'Alasan penolakan QC Movement wajib diisi saat memilih Reject.',
+            ], 422);
+        }
+
+        if (mb_strlen($reason) > 500) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Alasan penolakan QC Movement maksimal 500 karakter.',
+            ], 422);
+        }
+
+        return [$rawStatus, $rawStatus === 'REJECTED' ? $reason : null];
     }
 
     public function getInventoryFilterOptions()
@@ -611,6 +698,8 @@ class UCOController extends Controller
         }
 
         // Fetch QC for rows
+        $qcService = $this->qcParameterService();
+        $qcParams = $qcService->getActiveParameters();
         $storageIds = $rows->pluck('Storage_Pelindo_Id')->filter()->all();
         $qcMap = [];
         if (!empty($storageIds)) {
@@ -622,13 +711,9 @@ class UCOController extends Controller
                 ->keyBy('SOURCE_ID');
 
             $cnsQcIds = $cnsQcHeaders->pluck('id')->all();
-            $cnsQcDetails = collect();
+            $eavByHeader = [];
             if (!empty($cnsQcIds)) {
-                $cnsQcDetails = DB::table('cns_quality_control_details')
-                    ->whereIn('Quality_Control_ID', $cnsQcIds)
-                    ->where('Sample_Level', 'AVERAGE')
-                    ->get()
-                    ->keyBy('Quality_Control_ID');
+                $eavByHeader = $qcService->loadValuesByHeaderIds($cnsQcIds, $cnsQcHeaders->keyBy('id')->all());
             }
 
             // Legacy fallback from uco_quality_control for rows not in cns_quality_controls
@@ -648,21 +733,19 @@ class UCOController extends Controller
             }
 
             foreach ($storageIds as $sId) {
+                $values = [];
                 if (isset($cnsQcHeaders[$sId])) {
                     $header = $cnsQcHeaders[$sId];
-                    $dtl = $cnsQcDetails->get($header->id);
+                    $avgValues = $eavByHeader[(int) $header->id]['levels']['AVERAGE'] ?? [];
+                    foreach ($qcParams as $param) {
+                        $code = (string) $param->code;
+                        $unit = (string) ($param->unit ?? '');
+                        $rawVal = array_key_exists($code, $avgValues) ? $avgValues[$code] : null;
+                        $values[$code] = $qcService->formatGridValue($rawVal, $unit) ?? '-';
+                    }
                     $qcMap[$sId] = [
-                        'ffa_palmitic'    => ($dtl && $dtl->FFA_As_Palmitic !== null) ? number_format((float) $dtl->FFA_As_Palmitic, 2, '.', ',') . '%' : '-',
-                        'ffa_oleic'       => ($dtl && $dtl->FFA_As_Oleic !== null) ? number_format((float) $dtl->FFA_As_Oleic, 2, '.', ',') . '%' : '-',
-                        'moisture'        => ($dtl && $dtl->Moisture !== null) ? number_format((float) $dtl->Moisture, 2, '.', ',') . '%' : '-',
-                        'impurities'      => ($dtl && $dtl->Impurities !== null) ? number_format((float) $dtl->Impurities, 2, '.', ',') . '%' : '-',
-                        'unsaponifiables' => ($dtl && $dtl->Unsaponifiables !== null) ? number_format((float) $dtl->Unsaponifiables, 2, '.', ',') . '%' : '-',
-                        'sulphur'         => ($dtl && $dtl->Sulphur !== null) ? number_format((float) $dtl->Sulphur, 2, '.', ',') : '-',
-                        'iv'              => ($dtl && $dtl->IV !== null) ? number_format((float) $dtl->IV, 2, '.', ',') : '-',
-                        'chlorides'       => ($dtl && $dtl->Total_Chlorides !== null) ? number_format((float) $dtl->Total_Chlorides, 2, '.', ',') : '-',
-                        'phosphorus'      => ($dtl && $dtl->Phosphorus !== null) ? number_format((float) $dtl->Phosphorus, 2, '.', ',') : '-',
-                        'metals'          => ($dtl && $dtl->Total_Metals !== null) ? number_format((float) $dtl->Total_Metals, 2, '.', ',') : '-',
-                        'qc_path'         => $header->Attachment_Path ? preg_replace('#^filevendor/#', '', $header->Attachment_Path) : null,
+                        'values'  => $values,
+                        'qc_path' => $header->Attachment_Path ? preg_replace('#^filevendor/#', '', $header->Attachment_Path) : null,
                     ];
                 } elseif (isset($legacyQcGroup[$sId])) {
                     $group = $legacyQcGroup[$sId];
@@ -673,32 +756,30 @@ class UCOController extends Controller
                     $imp = $avgRow ? $avgRow->IMP : ($group->avg('IMP'));
                     $metaQc = $group->pluck('Meta_QC_Path')->filter()->first();
 
+                    $legacyValues = [
+                        'FFA_As_Palmitic' => $ffaP,
+                        'FFA_As_Oleic'    => $ffaO,
+                        'Moisture'        => $mc,
+                        'Impurities'      => $imp,
+                    ];
+                    foreach ($qcParams as $param) {
+                        $code = (string) $param->code;
+                        $unit = (string) ($param->unit ?? '');
+                        $rawVal = array_key_exists($code, $legacyValues) ? $legacyValues[$code] : null;
+                        $values[$code] = $qcService->formatGridValue($rawVal, $unit) ?? '-';
+                    }
+
                     $qcMap[$sId] = [
-                        'ffa_palmitic'    => $ffaP !== null ? number_format((float) $ffaP, 2, '.', ',') . '%' : '-',
-                        'ffa_oleic'       => $ffaO !== null ? number_format((float) $ffaO, 2, '.', ',') . '%' : '-',
-                        'moisture'        => $mc !== null ? number_format((float) $mc, 2, '.', ',') . '%' : '-',
-                        'impurities'      => $imp !== null ? number_format((float) $imp, 2, '.', ',') . '%' : '-',
-                        'unsaponifiables' => '-',
-                        'sulphur'         => '-',
-                        'iv'              => '-',
-                        'chlorides'       => '-',
-                        'phosphorus'      => '-',
-                        'metals'          => '-',
-                        'qc_path'         => $metaQc,
+                        'values'  => $values,
+                        'qc_path' => $metaQc,
                     ];
                 } else {
+                    foreach ($qcParams as $param) {
+                        $values[(string) $param->code] = '-';
+                    }
                     $qcMap[$sId] = [
-                        'ffa_palmitic'    => '-',
-                        'ffa_oleic'       => '-',
-                        'moisture'        => '-',
-                        'impurities'      => '-',
-                        'unsaponifiables' => '-',
-                        'sulphur'         => '-',
-                        'iv'              => '-',
-                        'chlorides'       => '-',
-                        'phosphorus'      => '-',
-                        'metals'          => '-',
-                        'qc_path'         => null,
+                        'values'  => $values,
+                        'qc_path' => null,
                     ];
                 }
             }
@@ -775,7 +856,8 @@ class UCOController extends Controller
                 $rRow->addChild('cell', '');
             }
             $rRow->addChild('cell', number_format((float) $opening, 2, '.', ','));
-            for ($i = 0; $i < 15; $i++) {
+            $trailingEmptyCells = 4 + $qcParams->count() + 1;
+            for ($i = 0; $i < $trailingEmptyCells; $i++) {
                 $rRow->addChild('cell', '');
             }
         }
@@ -809,21 +891,25 @@ class UCOController extends Controller
             }
 
             if ($approvalStatus === 'REJECTED') {
-                $approvalBadge = "<span class='badge badge-danger text-dark' style='color:#000 !important;'>REJECTED</span>";
+                $approvalBadge = "<span class='badge rounded-pill cns-status-badge bg-danger text-white'>REJECTED</span>";
             } elseif ($approvalStatus === 'PENDING') {
-                $approvalBadge = "<span class='badge badge-warning text-dark' style='color:#000 !important;'>PENDING</span>";
+                $approvalBadge = "<span class='badge rounded-pill cns-status-badge bg-warning text-dark'>PENDING</span>";
             } else {
-                $approvalBadge = "<span class='badgerounded-pill bg-success text-dark' style='color:#000 !important;'>APPROVED</span>";
+                $approvalBadge = "<span class='badge rounded-pill cns-status-badge bg-success text-white'>APPROVED</span>";
             }
 
-            $qc = $qcMap[$row->Storage_Pelindo_Id] ?? [
-                'ffa_palmitic' => '-', 'ffa_oleic' => '-',
-                'moisture' => '-', 'impurities' => '-', 'unsaponifiables' => '-',
-                'sulphur' => '-', 'iv' => '-', 'chlorides' => '-',
-                'phosphorus' => '-', 'metals' => '-', 'qc_path' => null,
-            ];
+            $qcMovStatus = strtoupper((string) ($row->QC_Movement_Status ?? ''));
+            if ($qcMovStatus === 'REJECTED') {
+                $qcStatusBadge = "<span class='badge rounded-pill cns-status-badge bg-danger text-white'>REJECTED</span>";
+            } elseif ($qcMovStatus === 'ACCEPTED') {
+                $qcStatusBadge = "<span class='badge rounded-pill cns-status-badge bg-success text-white'>ACCEPTED</span>";
+            } else {
+                $qcStatusBadge = '-';
+            }
 
-            $qcPath = $row->QC_Path ?: $qc['qc_path'];
+            $qc = $qcMap[$row->Storage_Pelindo_Id] ?? ['values' => [], 'qc_path' => null];
+
+            $qcPath = $row->QC_Path ?: ($qc['qc_path'] ?? null);
             if ($qcPath) {
                 $qcUrl = asset("filevendor/{$qcPath}");
                 $qcBadge = "<span class='badge badge-light border text-primary' style='background:#f8f9fa;border:1px solid #dee2e6!important;padding:2px 5px;border-radius:3px;'><i class='fa fa-file-pdf text-primary'></i> QC</span>^" . $qcUrl . "^_blank";
@@ -834,6 +920,7 @@ class UCOController extends Controller
             $r = $xml->addChild('row');
             $r->addAttribute('id', (string) $row->Storage_Pelindo_Id);
             $r->addAttribute('ID', (string) $row->Storage_Pelindo_Id);
+            $r->addAttribute('Approval_Status', $approvalStatus);
             $r->addChild('cell', $row->_calc_counter);
             $r->addChild('cell', $bulan);
             $r->addChild('cell', $tanggal);
@@ -850,16 +937,11 @@ class UCOController extends Controller
             $r->addChild('cell', $remarks);
             $r->addChild('cell', $notimBadge);
             $r->addChild('cell', $approvalBadge);
-            $r->addChild('cell', $qc['ffa_palmitic']);
-            $r->addChild('cell', $qc['ffa_oleic']);
-            $r->addChild('cell', $qc['moisture']);
-            $r->addChild('cell', $qc['impurities']);
-            $r->addChild('cell', $qc['unsaponifiables']);
-            $r->addChild('cell', $qc['sulphur']);
-            $r->addChild('cell', $qc['iv']);
-            $r->addChild('cell', $qc['chlorides']);
-            $r->addChild('cell', $qc['phosphorus']);
-            $r->addChild('cell', $qc['metals']);
+            $r->addChild('cell', $qcStatusBadge);
+            foreach ($qcParams as $param) {
+                $qcVal = (string) ($qc['values'][(string) $param->code] ?? '-');
+                $r->addChild('cell', htmlspecialchars($qcVal, ENT_XML1 | ENT_QUOTES, 'UTF-8'));
+            }
             $r->addChild('cell', $qcBadge);
         }
 
@@ -935,11 +1017,18 @@ class UCOController extends Controller
                 ->first();
 
             if ($cnsQc) {
-                $details = DB::table('cns_quality_control_details')
-                    ->where('Quality_Control_ID', $cnsQc->id)
-                    ->get()
-                    ->keyBy(fn($q) => strtolower($q->Sample_Level));
-                $row->qc = $details;
+                $loaded = $this->qcParameterService()->loadValuesByHeaderIds(
+                    [(int) $cnsQc->id],
+                    [(int) $cnsQc->id => $cnsQc]
+                );
+                $levels = $loaded[(int) $cnsQc->id]['levels'] ?? [];
+                $qcByLevel = [];
+                foreach (['TOP' => 'top', 'MIDDLE' => 'middle', 'BOTTOM' => 'bottom', 'AVERAGE' => 'average'] as $upperLevel => $lowerLevel) {
+                    if (!empty($levels[$upperLevel])) {
+                        $qcByLevel[$lowerLevel] = $levels[$upperLevel];
+                    }
+                }
+                $row->qc = $qcByLevel;
                 $row->cns_qc = $cnsQc;
                 if ($cnsQc->Attachment_Path) {
                     $row->QC_Path = preg_replace('#^filevendor/#', '', $cnsQc->Attachment_Path);
@@ -1017,6 +1106,12 @@ class UCOController extends Controller
                 return response()->json(['success' => false, 'message' => "Nomor movement {$refCheck} sudah pernah disimpan"], 422);
             }
         }
+
+        $qcMovDecision = $this->validateMovementQcDecision($r);
+        if ($qcMovDecision instanceof \Illuminate\Http\JsonResponse) {
+            return $qcMovDecision;
+        }
+        [$qcMovStatus, $qcMovReason] = $qcMovDecision;
 
         $tankAllocation = $this->validateAndPrepareInboundTankAllocations($r);
         if ($tankAllocation instanceof \Illuminate\Http\JsonResponse) {
@@ -1113,31 +1208,39 @@ class UCOController extends Controller
             $movFfa = $r->input('Movement_FFA');
             $movMc  = $r->input('Movement_MC');
             $movImp = $r->input('Movement_IMP');
+            $actor = auth()->check() ? (auth()->user()->username ?? auth()->user()->name ?? 'System') : 'System';
+
+            $isQcMovRejected = $qcMovStatus === 'REJECTED';
 
             // 4. Create model
             $model = UCOStoragePelindo::create([
-                'Type'              => $r->input('Type'),
-                'Quantity'          => $tankAllocation['primary_qty'],
-                'Asal_Warehouse'    => $asalWarehouse !== '' ? mb_substr($asalWarehouse, 0, 100) : null,
-                'Nama_Tangki'       => $tankAllocation['primary_tank'] ?? $r->input('Nama_Tangki'),
-                'Quantity_PTU'      => $r->input('Quantity_PTU'),
-                'Quantity_Sounding' => $r->input('Quantity_Sounding'),
-                'Created_By'        => $r->input('Created_By') ?? (auth()->check() ? auth()->user()->name : null) ?? 'System',
-                'Transaction_Date'  => $r->input('Transaction_Date'),
-                'Reference_Number'  => $refNumber !== '' ? mb_substr($refNumber, 0, 50) : null,
-                'fleet_name'        => $fleetName !== '' ? mb_substr($fleetName, 0, 150) : null,
-                'fleet_plat'        => $fleetPlat !== '' ? mb_substr($fleetPlat, 0, 50) : null,
-                'driver_name'       => $driverName !== '' ? mb_substr($driverName, 0, 150) : null,
-                'Notim_Path'        => $notimPath,
-                'QC_Path'           => $qcPath,
-                'FFA'               => $ffa,
-                'MC'                => $mc,
-                'IMP'               => $imp,
-                'Movement_FFA'      => ($movFfa !== null && $movFfa !== '') ? (float) $movFfa : null,
-                'Movement_MC'       => ($movMc !== null && $movMc !== '') ? (float) $movMc : null,
-                'Movement_IMP'      => ($movImp !== null && $movImp !== '') ? (float) $movImp : null,
-                'Notes'             => $r->input('Notes'),
-                'Approval_Status'   => 'PENDING',
+                'Type'                         => $r->input('Type'),
+                'Quantity'                     => $tankAllocation['primary_qty'],
+                'Asal_Warehouse'               => $asalWarehouse !== '' ? mb_substr($asalWarehouse, 0, 100) : null,
+                'Nama_Tangki'                  => $tankAllocation['primary_tank'] ?? $r->input('Nama_Tangki'),
+                'Quantity_PTU'                 => $r->input('Quantity_PTU'),
+                'Quantity_Sounding'            => $r->input('Quantity_Sounding'),
+                'Created_By'                   => $r->input('Created_By') ?? (auth()->check() ? auth()->user()->name : null) ?? 'System',
+                'Transaction_Date'             => $r->input('Transaction_Date'),
+                'Reference_Number'             => $refNumber !== '' ? mb_substr($refNumber, 0, 50) : null,
+                'fleet_name'                   => $fleetName !== '' ? mb_substr($fleetName, 0, 150) : null,
+                'fleet_plat'                   => $fleetPlat !== '' ? mb_substr($fleetPlat, 0, 50) : null,
+                'driver_name'                  => $driverName !== '' ? mb_substr($driverName, 0, 150) : null,
+                'Notim_Path'                   => $notimPath,
+                'QC_Path'                      => $qcPath,
+                'FFA'                          => $ffa,
+                'MC'                           => $mc,
+                'IMP'                          => $imp,
+                'Movement_FFA'                 => ($movFfa !== null && $movFfa !== '') ? (float) $movFfa : null,
+                'Movement_MC'                  => ($movMc !== null && $movMc !== '') ? (float) $movMc : null,
+                'Movement_IMP'                 => ($movImp !== null && $movImp !== '') ? (float) $movImp : null,
+                'QC_Movement_Status'           => $qcMovStatus,
+                'QC_Movement_Rejection_Reason' => $qcMovReason,
+                'Notes'                        => $r->input('Notes'),
+                'Approval_Status'              => $isQcMovRejected ? 'REJECTED' : 'PENDING',
+                'Approved_By'                  => $isQcMovRejected ? $actor : null,
+                'Approved_At'                  => $isQcMovRejected ? now() : null,
+                'Rejection_Reason'             => $isQcMovRejected ? $qcMovReason : null,
             ]);
 
             // 5. Meta files for Nota Timbang
@@ -1244,68 +1347,8 @@ class UCOController extends Controller
             ]));
         }
 
-        // 2. Upsert details: TOP, MIDDLE, BOTTOM, AVERAGE
-        $levelsMap = ['top' => 'TOP', 'middle' => 'MIDDLE', 'bottom' => 'BOTTOM'];
-        $paramKeys = [
-            'FFA_As_Palmitic', 'FFA_As_Oleic', 'Moisture', 'Impurities', 'Unsaponifiables', 'Sulphur',
-            'IV', 'Total_Chlorides', 'Phosphorus', 'Total_Metals'
-        ];
-
-        $paramVals = [];
-        foreach ($paramKeys as $pk) {
-            $paramVals[$pk] = [];
-        }
-
-        foreach ($levelsMap as $prefix => $level) {
-            $detailPayload = [
-                'updated_at' => $now,
-            ];
-
-            foreach ($paramKeys as $pk) {
-                $fld = "{$prefix}_{$pk}";
-                $val = $r->filled($fld) ? $r->input($fld) : null;
-                if ($pk === 'Moisture' && $val === null && $r->filled("{$prefix}_MC")) {
-                    $val = $r->input("{$prefix}_MC");
-                }
-                if ($pk === 'Impurities' && $val === null && $r->filled("{$prefix}_IMP")) {
-                    $val = $r->input("{$prefix}_IMP");
-                }
-                $detailPayload[$pk] = ($val === '' ? null : $val);
-                if ($val !== null && $val !== '') {
-                    $paramVals[$pk][] = (float)$val;
-                }
-            }
-
-            DB::table('cns_quality_control_details')->updateOrInsert(
-                [
-                    'Quality_Control_ID' => $headerId,
-                    'Sample_Level'       => $level,
-                ],
-                array_merge($detailPayload, [
-                    'created_at' => $now,
-                ])
-            );
-        }
-
-        // AVERAGE row
-        $avgPayload = [
-            'updated_at' => $now,
-        ];
-        foreach ($paramKeys as $pk) {
-            $avgPayload[$pk] = count($paramVals[$pk]) > 0
-                ? round(array_sum($paramVals[$pk]) / count($paramVals[$pk]), 2)
-                : null;
-        }
-
-        DB::table('cns_quality_control_details')->updateOrInsert(
-            [
-                'Quality_Control_ID' => $headerId,
-                'Sample_Level'       => 'AVERAGE',
-            ],
-            array_merge($avgPayload, [
-                'created_at' => $now,
-            ])
-        );
+        // 2. Upsert EAV & legacy QC parameter values (TOP, MIDDLE, BOTTOM, AVERAGE)
+        $this->qcParameterService()->saveHeaderParameters((int) $headerId, $r, $type, $now, true);
 
         if ($qcPath) {
             DB::table('meta_files')
@@ -1337,6 +1380,12 @@ class UCOController extends Controller
             return response()->json(['success' => false, 'message' => 'Data yang sudah APPROVED tidak dapat diubah'], 422);
         }
 
+        $qcMovDecision = $this->validateMovementQcDecision($r);
+        if ($qcMovDecision instanceof \Illuminate\Http\JsonResponse) {
+            return $qcMovDecision;
+        }
+        [$qcMovStatus, $qcMovReason] = $qcMovDecision;
+
         $tankAllocation = $this->validateAndPrepareInboundTankAllocations($r, $existing);
         if ($tankAllocation instanceof \Illuminate\Http\JsonResponse) {
             return $tankAllocation;
@@ -1361,7 +1410,18 @@ class UCOController extends Controller
                 $updateData['Nama_Tangki'] = $tankAllocation['primary_tank'];
             }
 
-            if ($currentStatus === 'REJECTED') {
+            if ($r->has('QC_Movement_Status')) {
+                $updateData['QC_Movement_Status'] = $qcMovStatus;
+                $updateData['QC_Movement_Rejection_Reason'] = $qcMovReason;
+            }
+
+            if ($qcMovStatus === 'REJECTED') {
+                $actor = auth()->check() ? (auth()->user()->username ?? auth()->user()->name ?? 'admin') : 'admin';
+                $updateData['Approval_Status'] = 'REJECTED';
+                $updateData['Approved_By'] = $actor;
+                $updateData['Approved_At'] = now();
+                $updateData['Rejection_Reason'] = $qcMovReason;
+            } elseif ($currentStatus === 'REJECTED') {
                 $updateData['Approval_Status'] = 'PENDING';
                 $updateData['Approved_By'] = null;
                 $updateData['Approved_At'] = null;
@@ -1617,32 +1677,37 @@ class UCOController extends Controller
             ? $primaryModel->Transaction_Date->toDateString()
             : $r->input('Transaction_Date');
 
+        $isQcMovRejected = $primaryModel->isMovementQcRejected();
+
         foreach ($overflows as $ov) {
             $ovModel = UCOStoragePelindo::create([
-                'Type'              => 'inbound',
-                'Quantity'          => $ov['qty'],
-                'Asal_Warehouse'    => $primaryModel->Asal_Warehouse,
-                'Nama_Tangki'       => $ov['tank_name'],
-                'Quantity_PTU'      => null,
-                'Quantity_Sounding' => null,
-                'Created_By'        => $primaryModel->Created_By,
-                'Transaction_Date'  => $txDate,
-                'Reference_Number'  => $primaryModel->Reference_Number,
-                'fleet_name'        => $primaryModel->fleet_name,
-                'fleet_plat'        => $primaryModel->fleet_plat,
-                'driver_name'       => $primaryModel->driver_name,
-                'Notim_Path'        => $primaryModel->Notim_Path,
-                'QC_Path'           => $primaryModel->QC_Path,
-                'FFA'               => $primaryModel->FFA,
-                'MC'                => $primaryModel->MC,
-                'IMP'               => $primaryModel->IMP,
-                'Movement_FFA'      => $primaryModel->Movement_FFA,
-                'Movement_MC'       => $primaryModel->Movement_MC,
-                'Movement_IMP'      => $primaryModel->Movement_IMP,
-                'Notes'             => $remark,
-                'Approval_Status'   => 'APPROVED',
-                'Approved_By'       => $actor,
-                'Approved_At'       => now(),
+                'Type'                         => 'inbound',
+                'Quantity'                     => $ov['qty'],
+                'Asal_Warehouse'               => $primaryModel->Asal_Warehouse,
+                'Nama_Tangki'                  => $ov['tank_name'],
+                'Quantity_PTU'                 => null,
+                'Quantity_Sounding'            => null,
+                'Created_By'                   => $primaryModel->Created_By,
+                'Transaction_Date'             => $txDate,
+                'Reference_Number'             => $primaryModel->Reference_Number,
+                'fleet_name'                   => $primaryModel->fleet_name,
+                'fleet_plat'                   => $primaryModel->fleet_plat,
+                'driver_name'                  => $primaryModel->driver_name,
+                'Notim_Path'                   => $primaryModel->Notim_Path,
+                'QC_Path'                      => $primaryModel->QC_Path,
+                'FFA'                          => $primaryModel->FFA,
+                'MC'                           => $primaryModel->MC,
+                'IMP'                          => $primaryModel->IMP,
+                'Movement_FFA'                 => $primaryModel->Movement_FFA,
+                'Movement_MC'                  => $primaryModel->Movement_MC,
+                'Movement_IMP'                 => $primaryModel->Movement_IMP,
+                'QC_Movement_Status'           => $primaryModel->QC_Movement_Status,
+                'QC_Movement_Rejection_Reason' => $primaryModel->QC_Movement_Rejection_Reason,
+                'Notes'                        => $remark,
+                'Approval_Status'              => $isQcMovRejected ? 'REJECTED' : 'APPROVED',
+                'Approved_By'                  => $actor,
+                'Approved_At'                  => now(),
+                'Rejection_Reason'             => $isQcMovRejected ? $primaryModel->QC_Movement_Rejection_Reason : null,
             ]);
 
             $this->upsertInventoryQC($r, $ovModel->ID, $primaryModel->QC_Path);
@@ -1680,7 +1745,18 @@ class UCOController extends Controller
         }
 
         if ($row->isApproved()) {
-            return response()->json(['success' => false, 'message' => 'Data sudah berstatus APPROVED'], 422);
+            return response()->json(['success' => false, 'message' => 'Data yang sudah APPROVED tidak dapat di-approve lagi'], 422);
+        }
+
+        if (strtoupper((string) $row->Approval_Status) === 'REJECTED') {
+            return response()->json(['success' => false, 'message' => 'Data yang sudah REJECTED tidak dapat di-approve lagi'], 422);
+        }
+
+        if ($row->isMovementQcRejected()) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Inbound movement dengan hasil QC Movement REJECTED tidak dapat di-approve.',
+            ], 422);
         }
 
         $actor = auth()->check() ? (auth()->user()->username ?? auth()->user()->name ?? 'admin') : 'admin';
@@ -1721,7 +1797,11 @@ class UCOController extends Controller
         }
 
         if ($row->isApproved()) {
-            return response()->json(['success' => false, 'message' => 'Data yang sudah APPROVED tidak dapat di-reject'], 422);
+            return response()->json(['success' => false, 'message' => 'Data yang sudah APPROVED tidak dapat di-reject lagi'], 422);
+        }
+
+        if (strtoupper((string) $row->Approval_Status) === 'REJECTED') {
+            return response()->json(['success' => false, 'message' => 'Data yang sudah REJECTED tidak dapat di-reject lagi'], 422);
         }
 
         $actor = auth()->check() ? (auth()->user()->username ?? auth()->user()->name ?? 'admin') : 'admin';

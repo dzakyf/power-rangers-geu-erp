@@ -603,14 +603,46 @@ class SalesOrderController extends Controller
             : SalesOrderCNS::where('so_no', $request->soCode)->firstOrFail();
 
         $currentStatus = strtoupper((string) ($salesOrder->status ?: 'PENDING'));
-        if ($currentStatus !== 'PENDING') {
-            return response('Sales Order hanya dapat diubah saat status PENDING.', 422);
+        if (!in_array($currentStatus, ['PENDING', 'REJECTED'], true)) {
+            return response('Sales Order hanya dapat diubah saat status PENDING atau REJECTED.', 422);
         }
 
         $oldSoNo = $salesOrder->so_no;
         $newSoNo = trim((string) $request->soCode) !== '' ? trim((string) $request->soCode) : $oldSoNo;
         [$items, $total] = $this->parseSubmittedItems($request);
         $headerPayload = $this->buildHeaderPayload($request, $newSoNo, $total);
+        $headerPayload['status'] = 'PENDING';
+
+        if ($currentStatus === 'REJECTED') {
+            $clearableColumns = [
+                'rejected_by',
+                'rejected_date',
+                'rejected_at',
+                'rejection_reason',
+                'gudang_approved_by',
+                'gudang_approved_date',
+                'buyer_signed_by',
+                'buyer_signed_date',
+                'buyer_signature_path',
+            ];
+
+            try {
+                foreach ($clearableColumns as $col) {
+                    if (Schema::hasColumn('sales_order_cns', $col)) {
+                        $headerPayload[$col] = null;
+                    }
+                }
+            } catch (\Throwable $e) {
+                $headerPayload['rejected_by'] = null;
+                $headerPayload['rejected_date'] = null;
+                $headerPayload['rejection_reason'] = null;
+                $headerPayload['gudang_approved_by'] = null;
+                $headerPayload['gudang_approved_date'] = null;
+                $headerPayload['buyer_signed_by'] = null;
+                $headerPayload['buyer_signed_date'] = null;
+                $headerPayload['buyer_signature_path'] = null;
+            }
+        }
 
         $soType = strtoupper((string) ($headerPayload['so_type'] ?? $request->input('soType', $salesOrder->so_type ?? 'KEMASAN_AMPAS')));
         if ($soType === 'SLUDGE') {

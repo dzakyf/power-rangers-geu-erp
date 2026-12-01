@@ -27,4 +27,34 @@ class NotificationService
 
         return $id;
     }
+
+    /**
+     * Send an on-system pending-approval notification to the selected document approver
+     * when a new document is created and saved.
+     */
+    public function notifyPendingApproval(
+        string $docType,
+        string $docNo,
+        int $approverId,
+        ?int $actorId,
+        string $actorName,
+        string $url
+    ): int {
+        $trimmedDocNo = trim($docNo);
+        $docLabel = $trimmedDocNo !== '' ? "{$docType} {$trimmedDocNo}" : $docType;
+
+        return (int) $this->makeNotification(
+            "Menunggu Approval {$docType}",
+            "Dokumen {$docLabel} menunggu approval Anda (dibuat oleh {$actorName}).",
+            'cns_document_pending_approval',
+            $actorId ? (string) $actorId : null,
+            (string) $approverId,
+            'SENT',
+            [
+                'doc_type' => $docType,
+                'doc_no' => $docNo,
+                'url' => $url,
+            ]
+        );
+    }
 }
