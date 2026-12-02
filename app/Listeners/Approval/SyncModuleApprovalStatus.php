@@ -6,6 +6,7 @@ use App\Events\Approval\ApprovalRequestUpdated;
 use App\Services\Approval\RequisitionApprovalService;
 use App\Services\Approval\StatusChangeApprovalService;
 use App\Services\GA\GaTicketApprovalService;
+use App\Services\GA\ItMaintenanceWorkOrderService;
 use App\Services\GA\ItTicketService;
 use App\Services\GA\WorkOrderService;
 use Illuminate\Support\Facades\DB;
@@ -59,6 +60,7 @@ class SyncModuleApprovalStatus
             'VEHICLE_LOGBOOK'            => 'handleVehicleLogbook',
             'VEHICLE_MAINTENANCE'        => 'handleVehicleMaintenance',
             'IT_DEVICE_REQUEST'          => 'handleItDeviceRequest',
+            'IT_MAINTENANCE_VERIFICATION'=> 'handleItMaintenanceVerification',
             'GA_TICKET_DEPT_HEAD'        => 'handleGaTicketDeptHead',
             'GA_TICKET_BUDGET'           => 'handleGaTicketBudget',
             'STORAGE_DOCUMENT'           => 'handleStorageDocument',
@@ -234,6 +236,11 @@ class SyncModuleApprovalStatus
     protected function handleItDeviceRequest(int $requestId): void
     {
         app(ItTicketService::class)->syncApprovalStatus($requestId);
+    }
+
+    protected function handleItMaintenanceVerification(int $requestId): void
+    {
+        app(ItMaintenanceWorkOrderService::class)->syncVerificationApprovalStatus($requestId);
     }
 
     protected function handleGaTicketDeptHead(int $requestId): void

@@ -103,7 +103,14 @@ class ItSupportAndGaVoucherSeeder extends Seeder
             $this->grantMissingPermissions($role, $requesterPermissions);
         }
 
-        $roleIds = $adminRoles->pluck('id')->merge($requesterRoles->pluck('id'))->unique();
+        $approverRoles = Role::where('guard_name', 'web')
+            ->whereIn('name', ['MANAGER', 'HEAD', 'VP', 'DIRECTOR'])
+            ->get();
+        foreach ($approverRoles as $role) {
+            $this->grantMissingPermissions($role, ['menu.SI01158.approve']);
+        }
+
+        $roleIds = $adminRoles->pluck('id')->merge($requesterRoles->pluck('id'))->merge($approverRoles->pluck('id'))->unique();
         if ($roleIds->isNotEmpty()) {
             $userIds = DB::table('model_has_roles')
                 ->whereIn('role_id', $roleIds)
@@ -356,6 +363,27 @@ class ItSupportAndGaVoucherSeeder extends Seeder
             null,
             [
                 ['Stage_Order' => 1, 'Level_Number' => 3, 'Department' => null, 'Position_Code' => null, 'Label' => 'Manager Departemen Pemohon'],
+            ],
+            [
+                'On_No_Higher_Level' => 'HOLD',
+            ]
+        );
+
+        $this->upsertPolicy(
+            'IT-MAINTENANCE-VERIFICATION',
+            'Verifikasi Supervisor atas Pekerjaan Maintenance IT',
+            'IT_MAINTENANCE_VERIFICATION',
+            null,
+            null,
+            [
+                ['Stage_Order' => 1, 'Level_Number' => 3, 'Department' => null, 'Position_Code' => 'CONTEXT_USER_STAGE_1', 'Label' => 'Supervisor / Atasan Terpilih'],
+            ],
+            [
+                'Rejection_Mode'      => 'RETURN_TO_CREATOR',
+                'On_No_Higher_Level'  => 'HOLD',
+                'On_Vacancy'          => 'HOLD',
+                'Allow_Self_Approval' => 0,
+                'Allow_Delegation'    => 1,
             ]
         );
 
@@ -415,8 +443,15 @@ class ItSupportAndGaVoucherSeeder extends Seeder
         string $requestType,
         ?float $minAmount,
         ?float $maxAmount,
-        array $steps
+        array $steps,
+        array $options = []
     ) {
+        $rejectionMode = $options['Rejection_Mode'] ?? 'RETURN_TO_CREATOR';
+        $onNoHigher = $options['On_No_Higher_Level'] ?? 'AUTO_APPROVE';
+        $onVacancy = $options['On_Vacancy'] ?? 'FALLBACK';
+        $allowSelf = isset($options['Allow_Self_Approval']) ? (int) $options['Allow_Self_Approval'] : 0;
+        $allowDelegation = isset($options['Allow_Delegation']) ? (int) $options['Allow_Delegation'] : 1;
+
         $existing = DB::table('approval_policy')->where('Policy_Code', $code)->first();
 
         if ($existing) {
@@ -425,11 +460,11 @@ class ItSupportAndGaVoucherSeeder extends Seeder
                 'Request_Type'        => $requestType,
                 'Min_Amount'          => $minAmount,
                 'Max_Amount'          => $maxAmount,
-                'Rejection_Mode'      => 'RETURN_TO_CREATOR',
-                'On_No_Higher_Level'  => 'AUTO_APPROVE',
-                'On_Vacancy'          => 'FALLBACK',
-                'Allow_Self_Approval' => 0,
-                'Allow_Delegation'    => 1,
+                'Rejection_Mode'      => $rejectionMode,
+                'On_No_Higher_Level'  => $onNoHigher,
+                'On_Vacancy'          => $onVacancy,
+                'Allow_Self_Approval' => $allowSelf,
+                'Allow_Delegation'    => $allowDelegation,
                 'Status'              => 'ACTIVE',
                 'Updated_At'          => $this->now,
             ]);
@@ -446,12 +481,12 @@ class ItSupportAndGaVoucherSeeder extends Seeder
                 'Min_Amount'          => $minAmount,
                 'Max_Amount'          => $maxAmount,
                 'Conditions'          => json_encode([]),
-                'Rejection_Mode'      => 'RETURN_TO_CREATOR',
+                'Rejection_Mode'      => $rejectionMode,
                 'Rejection_Quorum'    => null,
-                'On_No_Higher_Level'  => 'AUTO_APPROVE',
-                'On_Vacancy'          => 'FALLBACK',
-                'Allow_Self_Approval' => 0,
-                'Allow_Delegation'    => 1,
+                'On_No_Higher_Level'  => $onNoHigher,
+                'On_Vacancy'          => $onVacancy,
+                'Allow_Self_Approval' => $allowSelf,
+                'Allow_Delegation'    => $allowDelegation,
                 'Status'              => 'ACTIVE',
                 'Version'             => 1,
                 'Created_By'          => 'seeder',

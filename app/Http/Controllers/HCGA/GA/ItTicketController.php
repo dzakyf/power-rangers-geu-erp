@@ -2,13 +2,16 @@
 
 namespace App\Http\Controllers\HCGA\GA;
 
+use App\Exceptions\ApprovalWorkflowException;
 use App\Http\Controllers\Controller;
+use App\Services\GA\ItMaintenancePlanService;
 use App\Services\GA\ItTicketService;
 use App\Services\GA\TicketService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
+use InvalidArgumentException;
 
 class ItTicketController extends Controller
 {
@@ -33,12 +36,27 @@ class ItTicketController extends Controller
         $user = Auth::user();
         $categories = $this->itCategoryOptions();
         $teams = $this->itTeamOptions();
+        $assets = $this->assetOptions();
+        $canEditIt = $this->itTickets->canEditIt($user);
+        $canApproveIt = $this->itTickets->canApproveIt($user);
+        $canManageIt = $canEditIt || $canApproveIt || can_menu('SI01161', 'edit');
+        $users = $canManageIt ? $this->userOptions() : collect();
+        $supervisorPositions = $canManageIt ? app(ItMaintenancePlanService::class)->supervisorPositionOptions($user) : [];
         $summary = $this->itTickets->dashboardSummary($user, [
             'location'   => $user->Location,
             'company_id' => $user->Company_ID,
         ]);
 
-        return view('humanresources.ga.it-ticket.index', compact('categories', 'teams', 'summary'));
+        return view('humanresources.ga.it-ticket.index', compact(
+            'categories',
+            'teams',
+            'assets',
+            'users',
+            'supervisorPositions',
+            'summary',
+            'canEditIt',
+            'canApproveIt'
+        ));
     }
 
     public function summary(Request $request)
@@ -85,6 +103,10 @@ class ItTicketController extends Controller
         if (empty($filters['company_id'])) {
             $filters['company_id'] = $user->Company_ID;
         }
+        if (!$this->itTickets->canEditIt($user) && !$this->itTickets->canApproveIt($user)) {
+            $filters['scope_user_id'] = (int) $user->id;
+            $filters['scope_username'] = (string) $user->username;
+        }
 
         $rows = $this->tickets->query($filters, $user)->limit(1000)->get();
 
@@ -128,6 +150,7 @@ class ItTicketController extends Controller
         $categories = $this->itCategoryOptions();
         $subcategories = $this->itSubcategoryOptions();
         $users = $this->userOptions();
+        $assets = $this->assetOptions();
         $defaultMode = strtoupper((string) $request->query('mode', TicketService::MODE_IT_SUPPORT));
         $partial = $request->query('partial');
         $isPartial = $request->ajax() || (is_scalar($partial) && (string) $partial === '1');
@@ -135,7 +158,7 @@ class ItTicketController extends Controller
             ? 'humanresources.ga.it-ticket.create'
             : 'humanresources.ga.it-ticket.create-page';
 
-        return view($view, compact('categories', 'subcategories', 'users', 'defaultMode'));
+        return view($view, compact('categories', 'subcategories', 'users', 'assets', 'defaultMode'));
     }
 
     public function store(Request $request)
@@ -150,6 +173,8 @@ class ItTicketController extends Controller
             'Category_ID'           => 'nullable|integer',
             'Subcategory_ID'        => 'nullable|integer',
             'Priority'              => 'nullable|in:LOW,NORMAL,HIGH,URGENT',
+            'Asset_No'              => 'nullable|string|max:50',
+            'Damage_Severity'       => 'nullable|in:RUSAK RINGAN,RUSAK BERAT',
             'On_Behalf_Of_User_Id'  => 'nullable|integer',
             'Reporter_Phone'        => 'nullable|string|max:50',
             'Department'            => 'nullable|string|max:100',
@@ -176,8 +201,7 @@ class ItTicketController extends Controller
                 'ticket_no' => $ticket->Ticket_No,
             ]);
         } catch (\Throwable $exception) {
-            Log::warning('IT ticket create failed', ['message' => $exception->getMessage()]);
-            return response()->json(['status' => 'error', 'message' => $exception->getMessage()], 422);
+            return response()->json(['status' => 'error', 'message' => $this->safeErrorMessage($exception, 'IT ticket create failed')], 422);
         }
     }
 
@@ -185,18 +209,22 @@ class ItTicketController extends Controller
     {
         abort_unless(can_menu('SI01158', 'view'), 403);
 
+        $user = Auth::user();
         $ticketId = (int) $request->query('ID', 0);
         $ticket = $this->tickets->find($ticketId);
         abort_if(!$ticket || strtoupper((string) ($ticket->Domain_Type ?? '')) !== TicketService::DOMAIN_IT, 404);
+        $this->assertCanAccessTicket($ticket, $user);
 
         if (!empty($ticket->Dept_Approval_Request_ID) && strtoupper((string) $ticket->Ticket_Status) === TicketService::STATUS_WAITING_MANAGER_APPROVAL) {
             $ticket = $this->itTickets->syncApprovalStatus((int) $ticket->Dept_Approval_Request_ID) ?: $ticket;
         }
 
+        $canEdit = $this->itTickets->canEditIt($user);
         $history = $this->tickets->history($ticketId);
-        $comments = $this->tickets->comments($ticketId);
+        $comments = $this->tickets->comments($ticketId, $canEdit);
         $assignments = $this->tickets->assignments($ticketId);
         $attachments = $this->tickets->attachments($ticketId);
+        $workOrders = $this->tickets->workOrders($ticketId);
         $sla = $this->tickets->slaSummary($ticket);
         $mode = strtoupper((string) ($ticket->Workflow_Mode ?? TicketService::MODE_IT_SUPPORT));
         $status = strtoupper((string) $ticket->Ticket_Status);
@@ -208,15 +236,8 @@ class ItTicketController extends Controller
             : null;
         $teams = $this->itTeamOptions();
         $users = $this->userOptions();
-        $assets = ($mode === TicketService::MODE_IT_DEVICE_REQUEST)
-            ? DB::table('asset_list')
-                ->where(function ($q) {
-                    $q->whereNull('Status')->orWhere('Status', '!=', 'DISPOSED');
-                })
-                ->orderBy('Asset_No')
-                ->limit(500)
-                ->get(['Asset_No', 'Product_Description', 'Asset_Location', 'User_Responsible', 'Status'])
-            : collect();
+        $assets = $this->assetOptions();
+        $supervisorPositions = $canEdit ? app(ItMaintenancePlanService::class)->supervisorPositionOptions($user) : [];
 
         $partial = $request->query('partial');
         $isPartial = $request->ajax() || (is_scalar($partial) && (string) $partial === '1');
@@ -230,6 +251,7 @@ class ItTicketController extends Controller
             'comments',
             'assignments',
             'attachments',
+            'workOrders',
             'sla',
             'allowedTransitions',
             'progressSteps',
@@ -237,13 +259,15 @@ class ItTicketController extends Controller
             'relatedIncident',
             'teams',
             'users',
-            'assets'
+            'assets',
+            'supervisorPositions',
+            'canEdit'
         ));
     }
 
     public function transition(Request $request)
     {
-        abort_unless(can_menu('SI01158', 'edit'), 403);
+        abort_unless($this->itTickets->canEditIt(Auth::user()), 403);
 
         $data = $request->validate([
             'ID'              => 'required|integer',
@@ -265,13 +289,13 @@ class ItTicketController extends Controller
             $ticket = $this->itTickets->transition((int) $data['ID'], $data['status'], $data, Auth::user());
             return response()->json(['status' => 'success', 'message' => 'Status tiket IT diperbarui.', 'ticket' => $ticket]);
         } catch (\Throwable $exception) {
-            return response()->json(['status' => 'error', 'message' => $exception->getMessage()], 422);
+            return response()->json(['status' => 'error', 'message' => $this->safeErrorMessage($exception, 'IT ticket transition failed')], 422);
         }
     }
 
     public function assign(Request $request)
     {
-        abort_unless(can_menu('SI01158', 'edit'), 403);
+        abort_unless($this->itTickets->canEditIt(Auth::user()), 403);
 
         $data = $request->validate([
             'ID'               => 'required|integer',
@@ -281,11 +305,14 @@ class ItTicketController extends Controller
             'Reason'           => 'nullable|string|max:2000',
         ]);
 
+        $ticketCheck = $this->tickets->find((int) $data['ID']);
+        abort_if(!$ticketCheck || strtoupper((string) ($ticketCheck->Domain_Type ?? '')) !== TicketService::DOMAIN_IT, 404);
+
         try {
-            $ticket = $this->tickets->assign((int) $data['ID'], $data, Auth::user(), true);
+            $ticket = $this->tickets->assign((int) $data['ID'], $data, Auth::user(), true, TicketService::DOMAIN_IT);
             return response()->json(['status' => 'success', 'message' => 'Assignment tiket IT berhasil.', 'ticket' => $ticket]);
         } catch (\Throwable $exception) {
-            return response()->json(['status' => 'error', 'message' => $exception->getMessage()], 422);
+            return response()->json(['status' => 'error', 'message' => $this->safeErrorMessage($exception, 'IT ticket assign failed')], 422);
         }
     }
 
@@ -299,18 +326,23 @@ class ItTicketController extends Controller
             'Is_Internal' => 'nullable|boolean',
         ]);
 
+        $user = Auth::user();
+        $ticketCheck = $this->tickets->find((int) $data['ID']);
+        abort_if(!$ticketCheck || strtoupper((string) ($ticketCheck->Domain_Type ?? '')) !== TicketService::DOMAIN_IT, 404);
+        $this->assertCanAccessTicket($ticketCheck, $user);
+
         try {
-            $isInternal = !empty($data['Is_Internal']) && can_menu('SI01158', 'edit');
-            $comment = $this->tickets->comment((int) $data['ID'], $data['Comment'], $isInternal, Auth::user());
+            $isInternal = !empty($data['Is_Internal']) && $this->itTickets->canEditIt($user);
+            $comment = $this->tickets->comment((int) $data['ID'], $data['Comment'], $isInternal, $user, TicketService::DOMAIN_IT);
             return response()->json(['status' => 'success', 'message' => 'Komentar ditambahkan.', 'comment' => $comment]);
         } catch (\Throwable $exception) {
-            return response()->json(['status' => 'error', 'message' => $exception->getMessage()], 422);
+            return response()->json(['status' => 'error', 'message' => $this->safeErrorMessage($exception, 'IT ticket comment failed')], 422);
         }
     }
 
     public function escalate(Request $request)
     {
-        abort_unless(can_menu('SI01158', 'edit'), 403);
+        abort_unless($this->itTickets->canEditIt(Auth::user()), 403);
 
         $data = $request->validate([
             'ID'               => 'required|integer',
@@ -324,7 +356,7 @@ class ItTicketController extends Controller
             $ticket = $this->itTickets->escalate((int) $data['ID'], $data, Auth::user());
             return response()->json(['status' => 'success', 'message' => 'Tiket berhasil dieskalasi.', 'ticket' => $ticket]);
         } catch (\Throwable $exception) {
-            return response()->json(['status' => 'error', 'message' => $exception->getMessage()], 422);
+            return response()->json(['status' => 'error', 'message' => $this->safeErrorMessage($exception, 'IT ticket escalate failed')], 422);
         }
     }
 
@@ -343,13 +375,13 @@ class ItTicketController extends Controller
             $ticket = $this->itTickets->submitUserFeedback((int) $data['ID'], $data, Auth::user());
             return response()->json(['status' => 'success', 'message' => 'Konfirmasi & feedback Anda berhasil disimpan.', 'ticket' => $ticket]);
         } catch (\Throwable $exception) {
-            return response()->json(['status' => 'error', 'message' => $exception->getMessage()], 422);
+            return response()->json(['status' => 'error', 'message' => $this->safeErrorMessage($exception, 'IT ticket feedback failed')], 422);
         }
     }
 
     public function handoverDevice(Request $request)
     {
-        abort_unless(can_menu('SI01158', 'edit'), 403);
+        abort_unless($this->itTickets->canEditIt(Auth::user()), 403);
 
         $data = $request->validate([
             'ID'                      => 'required|integer',
@@ -363,20 +395,22 @@ class ItTicketController extends Controller
             $ticket = $this->itTickets->handoverDevice((int) $data['ID'], $data, Auth::user());
             return response()->json(['status' => 'success', 'message' => 'Data perangkat / serah terima berhasil disimpan.', 'ticket' => $ticket]);
         } catch (\Throwable $exception) {
-            return response()->json(['status' => 'error', 'message' => $exception->getMessage()], 422);
+            return response()->json(['status' => 'error', 'message' => $this->safeErrorMessage($exception, 'IT device handover failed')], 422);
         }
     }
 
     public function escalateDevicePr(Request $request)
     {
-        abort_unless(can_menu('SI01158', 'edit'), 403);
+        abort_unless($this->itTickets->canEditIt(Auth::user()), 403);
 
         $data = $request->validate([
-            'ID'        => 'required|integer',
-            'Item_Name' => 'required|string|max:200',
-            'Qty'       => 'nullable|numeric|min:1',
-            'Est_Price' => 'nullable|numeric|min:0',
-            'Unit'      => 'nullable|string|max:30',
+            'ID'             => 'required|integer',
+            'Item_Name'      => 'required|string|max:200',
+            'Qty'            => 'nullable|numeric|min:1',
+            'Est_Price'      => 'nullable|numeric|min:0',
+            'Unit'           => 'nullable|string|max:30',
+            'Check_Supplies' => 'nullable|boolean',
+            'Force_PR'       => 'nullable|boolean',
         ]);
 
         try {
@@ -387,7 +421,7 @@ class ItTicketController extends Controller
                 'pr'      => $pr,
             ]);
         } catch (\Throwable $exception) {
-            return response()->json(['status' => 'error', 'message' => $exception->getMessage()], 422);
+            return response()->json(['status' => 'error', 'message' => $this->safeErrorMessage($exception, 'IT device PR failed')], 422);
         }
     }
 
@@ -398,6 +432,7 @@ class ItTicketController extends Controller
         $ticketId = (int) $request->input('ID', 0);
         $ticket = $this->tickets->find($ticketId);
         abort_if(!$ticket || strtoupper((string) ($ticket->Domain_Type ?? '')) !== TicketService::DOMAIN_IT, 404);
+        $this->assertCanAccessTicket($ticket, Auth::user());
 
         if (!empty($ticket->Dept_Approval_Request_ID)) {
             $ticket = $this->itTickets->syncApprovalStatus((int) $ticket->Dept_Approval_Request_ID) ?: $ticket;
@@ -461,11 +496,49 @@ class ItTicketController extends Controller
 
         $ticket = $this->tickets->find((int) $att->Ticket_ID);
         abort_if(!$ticket || strtoupper((string) ($ticket->Domain_Type ?? '')) !== TicketService::DOMAIN_IT, 404);
+        $this->assertCanAccessTicket($ticket, Auth::user());
 
+        $baseDir = realpath(storage_path('app'));
         $fullPath = storage_path('app/' . ltrim((string) $att->File_Path, '/\\'));
-        abort_if(!is_file($fullPath), 404);
+        $realPath = realpath($fullPath);
+        abort_if(!$baseDir || !$realPath || strpos($realPath, $baseDir . DIRECTORY_SEPARATOR) !== 0 || !is_file($realPath), 404);
 
-        return response()->download($fullPath, $att->File_Name);
+        return response()->download($realPath, $att->File_Name, [
+            'X-Content-Type-Options' => 'nosniff',
+        ]);
+    }
+
+    protected function assertCanAccessTicket($ticket, $user): void
+    {
+        if ($this->itTickets->canEditIt($user) || $this->itTickets->canApproveIt($user)) {
+            return;
+        }
+
+        $isOwner = ((int) ($ticket->Reporter_User_Id ?? 0) === (int) $user->id)
+            || ((string) ($ticket->Created_By ?? '') === (string) $user->username)
+            || ((int) ($ticket->Assignee_User_Id ?? 0) === (int) $user->id);
+
+        abort_unless($isOwner, 403);
+    }
+
+    protected function safeErrorMessage(\Throwable $e, string $logContext): string
+    {
+        if ($e instanceof InvalidArgumentException || $e instanceof ApprovalWorkflowException) {
+            return $e->getMessage();
+        }
+        Log::warning($logContext, ['message' => $e->getMessage()]);
+        return 'Terjadi kesalahan saat memproses permintaan.';
+    }
+
+    protected function assetOptions()
+    {
+        return DB::table('asset_list')
+            ->where(function ($q) {
+                $q->whereNull('Status')->orWhere('Status', '!=', 'DISPOSED');
+            })
+            ->orderBy('Asset_No')
+            ->limit(500)
+            ->get(['Asset_No', 'Product_Description', 'Asset_Location', 'User_Responsible', 'Status']);
     }
 
     protected function itCategoryOptions()

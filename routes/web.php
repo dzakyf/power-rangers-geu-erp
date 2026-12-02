@@ -121,6 +121,7 @@ use App\Http\Controllers\HCGA\Performance\PerformancePipController as HCGAPerfor
 
 use App\Http\Controllers\HCGA\GA\TicketController as HCGAGaTicketController;
 use App\Http\Controllers\HCGA\GA\ItTicketController as HCGAGaItTicketController;
+use App\Http\Controllers\HCGA\GA\ItMaintenanceController as HCGAGaItMaintenanceController;
 use App\Http\Controllers\HCGA\GA\ItTicketCategoryController as HCGAGaItTicketCategoryController;
 use App\Http\Controllers\HCGA\GA\WorkOrderController as HCGAGaWorkOrderController;
 use App\Http\Controllers\HCGA\GA\TicketMasterController as HCGAGaTicketMasterController;
@@ -6865,6 +6866,31 @@ Route::post('/po-send-email', [ProcurementController::class, 'sendPOEmail'])->na
     Route::post("$itPref-subcategory-save", [HCGAGaItTicketCategoryController::class, 'saveSubcategory']);
     Route::post("$itPref-category-deactivate", [HCGAGaItTicketCategoryController::class, 'deactivate']);
     Route::get("$itPref-category-options", [HCGAGaItTicketCategoryController::class, 'options']);
+
+    // -- IT Maintenance Plans, Work Orders, Spare Parts & Notification Settings --
+    Route::get("$itPref-maintenance-plan-data", [HCGAGaItMaintenanceController::class, 'planData']);
+    Route::get("$itPref-maintenance-plan-create", [HCGAGaItMaintenanceController::class, 'planCreate']);
+    Route::get("$itPref-maintenance-plan-detail", [HCGAGaItMaintenanceController::class, 'planDetail']);
+    Route::post("$itPref-maintenance-plan-save", [HCGAGaItMaintenanceController::class, 'planSave']);
+    Route::post("$itPref-maintenance-plan-run", [HCGAGaItMaintenanceController::class, 'planRun']);
+    Route::get("$itPref-supervisor-options", [HCGAGaItMaintenanceController::class, 'supervisorOptions']);
+    Route::get("$itPref-wo-data", [HCGAGaItMaintenanceController::class, 'woData']);
+    Route::get("$itPref-wo-create", [HCGAGaItMaintenanceController::class, 'woCreate']);
+    Route::post("$itPref-wo-store", [HCGAGaItMaintenanceController::class, 'woStore']);
+    Route::get("$itPref-wo-detail", [HCGAGaItMaintenanceController::class, 'woDetail']);
+    Route::post("$itPref-wo-transition", [HCGAGaItMaintenanceController::class, 'woTransition']);
+    Route::post("$itPref-wo-checklist-save", [HCGAGaItMaintenanceController::class, 'woChecklistSave']);
+    Route::post("$itPref-wo-verify", [HCGAGaItMaintenanceController::class, 'woVerify']);
+    Route::get("$itPref-wo-supplies-search", [HCGAGaItMaintenanceController::class, 'suppliesSearch']);
+    Route::get("$itPref-product-code-search", [HCGAGaItMaintenanceController::class, 'productCodeSearch']);
+    Route::post("$itPref-wo-sparepart-consume", [HCGAGaItMaintenanceController::class, 'sparepartConsume']);
+    Route::post("$itPref-wo-sparepart-pr", [HCGAGaItMaintenanceController::class, 'sparepartPr']);
+    Route::post("$itPref-wo-sparepart-receive", [HCGAGaItMaintenanceController::class, 'sparepartReceive']);
+    Route::get("$itPref-asset-history-data", [HCGAGaItMaintenanceController::class, 'assetHistoryData']);
+    Route::get("$itPref-wo-evidence-download", [HCGAGaItMaintenanceController::class, 'downloadEvidence']);
+    Route::get("$itPref-notify-settings-get", [HCGAGaItMaintenanceController::class, 'notifySettingsGet']);
+    Route::post("$itPref-notify-settings-save", [HCGAGaItMaintenanceController::class, 'notifySettingsSave']);
+    Route::post("$itPref-notify-settings-test", [HCGAGaItMaintenanceController::class, 'notifySettingsTest']);
 
     Route::get("$gaPref-work-order-index", [HCGAGaWorkOrderController::class, 'index']);
     Route::get("$gaPref-work-order-data", [HCGAGaWorkOrderController::class, 'data']);

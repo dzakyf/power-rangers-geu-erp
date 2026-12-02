@@ -6,7 +6,13 @@ trait GaXml
 {
     protected function xml($value)
     {
-        return htmlspecialchars((string) $value, ENT_QUOTES, 'UTF-8');
+        $raw = (string) $value;
+        $clean = @preg_replace('/[\x00-\x08\x0B\x0C\x0E-\x1F]/u', '', $raw);
+        if ($clean === null) {
+            $clean = preg_replace('/[\x00-\x08\x0B\x0C\x0E-\x1F]/', '', $raw);
+        }
+
+        return htmlspecialchars((string) $clean, ENT_QUOTES, 'UTF-8');
     }
 
     protected function xmlHeader()

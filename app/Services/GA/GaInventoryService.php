@@ -675,33 +675,36 @@ class GaInventoryService
     public function reverseStockRequest($srNo, $reason = '', $user = null)
     {
         $srNo = trim((string) $srNo);
-        $request = DB::table('stock_request')->where('SR_No', $srNo)->first();
-        if (!$request) {
-            throw new InvalidArgumentException('Stock request ' . $srNo . ' tidak ditemukan.');
-        }
 
-        if (in_array(strtoupper((string) $request->Status), ['CANCELLED', 'REVERSED'], true)) {
-            throw new InvalidArgumentException('Stock request sudah dibatalkan/reversal sebelumnya.');
-        }
-
-        // Find all issue ledger entries for this SR
-        $issues = DB::table('ga_stock_ledger')
-            ->where('Source_Type', 'STOCK_REQUEST')
-            ->where('Source_ID', $srNo)
-            ->where('Movement_Type', self::TYPE_ISSUE)
-            ->get();
-
-        if ($issues->isEmpty()) {
-            // Check stock_request_dtl to see if we can reverse even if ledger was missing
-            $details = DB::table('stock_request_dtl')->where('SR_No', $srNo)->get();
-            if ($details->isEmpty()) {
-                throw new InvalidArgumentException('Tidak ada detail item yang dapat di-reversal untuk ' . $srNo);
+        return DB::transaction(function () use ($srNo, $reason, $user) {
+            $request = DB::table('stock_request')->where('SR_No', $srNo)->lockForUpdate()->first();
+            if (!$request) {
+                throw new InvalidArgumentException('Stock request ' . $srNo . ' tidak ditemukan.');
             }
 
-            return DB::transaction(function () use ($request, $details, $srNo, $reason, $user) {
+            if (in_array(strtoupper((string) $request->Status), ['CANCELLED', 'REVERSED'], true)) {
+                throw new InvalidArgumentException('Stock request sudah dibatalkan/reversal sebelumnya.');
+            }
+
+            // Find all issue ledger entries for this SR
+            $issues = DB::table('ga_stock_ledger')
+                ->where('Source_Type', 'STOCK_REQUEST')
+                ->where('Source_ID', $srNo)
+                ->where('Movement_Type', self::TYPE_ISSUE)
+                ->get();
+
+            if ($issues->isEmpty()) {
+                // Check stock_request_dtl to see if we can reverse even if ledger was missing
+                $details = DB::table('stock_request_dtl')->where('SR_No', $srNo)->get();
+                if ($details->isEmpty()) {
+                    throw new InvalidArgumentException('Tidak ada detail item yang dapat di-reversal untuk ' . $srNo);
+                }
+
                 foreach ($details as $dtl) {
                     $qty = (float) ($dtl->Qty_Approved > 0 ? $dtl->Qty_Approved : $dtl->Qty);
-                    if ($qty <= 0) continue;
+                    if ($qty <= 0) {
+                        continue;
+                    }
 
                     // Restock back to supplies
                     DB::table('supplies')->where('Product_Code', $dtl->Product_Code)
@@ -711,61 +714,53 @@ class GaInventoryService
                     // Record REVERSAL in GA stock ledger
                     $sourceLine = $srNo . '|' . $dtl->Product_Code . '|REVERSAL|' . $dtl->ID;
                     $this->record([
-                        'Movement_Date' => Carbon::now()->toDateString(),
-                        'Movement_Type' => self::TYPE_REVERSAL,
-                        'Product_Code' => $dtl->Product_Code,
-                        'Location' => (string) $request->Location,
-                        'WH_ID' => (string) ($request->WH_Dest ?? ''),
-                        'Qty_In' => $qty,
-                        'Qty_Out' => 0,
-                        'Unit_Cost' => (float) ($dtl->Prices ?? 0),
-                        'Source_Type' => 'STOCK_REQUEST_REVERSAL',
-                        'Source_ID' => $srNo,
+                        'Movement_Date'  => Carbon::now()->toDateString(),
+                        'Movement_Type'  => self::TYPE_REVERSAL,
+                        'Product_Code'   => $dtl->Product_Code,
+                        'Location'       => (string) $request->Location,
+                        'WH_ID'          => (string) ($request->WH_Dest ?? ''),
+                        'Qty_In'         => $qty,
+                        'Qty_Out'        => 0,
+                        'Unit_Cost'      => (float) ($dtl->Prices ?? 0),
+                        'Source_Type'    => 'STOCK_REQUEST_REVERSAL',
+                        'Source_ID'      => $srNo,
                         'Source_Line_ID' => $sourceLine,
-                        'Department' => $request->Department,
-                        'Reason' => 'Reversal stock request ' . $srNo . ($reason !== '' ? ': ' . $reason : ''),
+                        'Department'     => $request->Department,
+                        'Reason'         => 'Reversal stock request ' . $srNo . ($reason !== '' ? ': ' . $reason : ''),
                     ], $user);
                 }
+            } else {
+                foreach ($issues as $issue) {
+                    // Return stock to supplies
+                    DB::table('supplies')->where('Product_Code', $issue->Product_Code)
+                        ->where('Location', $issue->Location)
+                        ->increment('Qty', (float) $issue->Qty_Out);
 
-                DB::table('stock_request')->where('SR_No', $srNo)->update([
-                    'Status' => 'REVERSED',
-                    'Remark' => DB::raw("CONCAT('REVERSED: " . addslashes($reason) . " \n', COALESCE(Remark, ''))")
-                ]);
-
-                return true;
-            });
-        }
-
-        return DB::transaction(function () use ($request, $issues, $srNo, $reason, $user) {
-            foreach ($issues as $issue) {
-                // Return stock to supplies
-                DB::table('supplies')->where('Product_Code', $issue->Product_Code)
-                    ->where('Location', $issue->Location)
-                    ->increment('Qty', (float) $issue->Qty_Out);
-
-                // Record REVERSAL in ledger with exact original issue unit cost
-                $sourceLine = $srNo . '|' . $issue->Product_Code . '|REVERSAL|' . $issue->id;
-                $this->record([
-                    'Movement_Date' => Carbon::now()->toDateString(),
-                    'Movement_Type' => self::TYPE_REVERSAL,
-                    'Product_Code' => $issue->Product_Code,
-                    'Location' => $issue->Location,
-                    'WH_ID' => $issue->WH_ID,
-                    'Qty_In' => (float) $issue->Qty_Out,
-                    'Qty_Out' => 0,
-                    'Unit_Cost' => (float) $issue->Unit_Cost,
-                    'Source_Type' => 'STOCK_REQUEST_REVERSAL',
-                    'Source_ID' => $srNo,
-                    'Source_Line_ID' => $sourceLine,
-                    'Department' => $issue->Department,
-                    'Cost_Center' => $issue->Cost_Center,
-                    'Reason' => 'Reversal stock request ' . $srNo . ($reason !== '' ? ': ' . $reason : ''),
-                ], $user);
+                    // Record REVERSAL in ledger with exact original issue unit cost
+                    $sourceLine = $srNo . '|' . $issue->Product_Code . '|REVERSAL|' . $issue->id;
+                    $this->record([
+                        'Movement_Date'  => Carbon::now()->toDateString(),
+                        'Movement_Type'  => self::TYPE_REVERSAL,
+                        'Product_Code'   => $issue->Product_Code,
+                        'Location'       => $issue->Location,
+                        'WH_ID'          => $issue->WH_ID,
+                        'Qty_In'         => (float) $issue->Qty_Out,
+                        'Qty_Out'        => 0,
+                        'Unit_Cost'      => (float) $issue->Unit_Cost,
+                        'Source_Type'    => 'STOCK_REQUEST_REVERSAL',
+                        'Source_ID'      => $srNo,
+                        'Source_Line_ID' => $sourceLine,
+                        'Department'     => $issue->Department,
+                        'Cost_Center'    => $issue->Cost_Center,
+                        'Reason'         => 'Reversal stock request ' . $srNo . ($reason !== '' ? ': ' . $reason : ''),
+                    ], $user);
+                }
             }
 
+            $newRemark = 'REVERSED: ' . trim((string) $reason) . " \n" . (string) ($request->Remark ?? '');
             DB::table('stock_request')->where('SR_No', $srNo)->update([
                 'Status' => 'REVERSED',
-                'Remark' => DB::raw("CONCAT('REVERSED: " . addslashes($reason) . " \n', COALESCE(Remark, ''))")
+                'Remark' => $newRemark,
             ]);
 
             return true;
@@ -778,25 +773,29 @@ class GaInventoryService
     public function confirmHandover($srNo, array $data = [], $user = null)
     {
         $srNo = trim((string) $srNo);
-        $request = DB::table('stock_request')->where('SR_No', $srNo)->first();
-        if (!$request) {
-            throw new InvalidArgumentException('Stock request ' . $srNo . ' tidak ditemukan.');
-        }
 
-        $handoverBy = !empty($data['Handover_By']) ? $data['Handover_By'] : ($user ? $user->username : 'system');
-        $handoverTo = !empty($data['Handover_To']) ? $data['Handover_To'] : ($request->Request_By ?? '');
-        $now = Carbon::now();
-        $notes = !empty($data['Notes']) ? $data['Notes'] : '';
+        return DB::transaction(function () use ($srNo, $data, $user) {
+            $request = DB::table('stock_request')->where('SR_No', $srNo)->lockForUpdate()->first();
+            if (!$request) {
+                throw new InvalidArgumentException('Stock request ' . $srNo . ' tidak ditemukan.');
+            }
 
-        $remark = "HANDOVER CONFIRMED on {$now->toDateTimeString()} by {$handoverBy} to {$handoverTo}. " . ($notes !== '' ? "Notes: {$notes}" : '');
+            $handoverBy = !empty($data['Handover_By']) ? $data['Handover_By'] : ($user ? $user->username : 'system');
+            $handoverTo = !empty($data['Handover_To']) ? $data['Handover_To'] : ($request->Request_By ?? '');
+            $now = Carbon::now();
+            $notes = !empty($data['Notes']) ? $data['Notes'] : '';
 
-        DB::table('stock_request')->where('SR_No', $srNo)->update([
-            'Status' => 'HANDOVER_CONFIRMED',
-            'Date_Pickup' => $now->toDateString(),
-            'Remark' => DB::raw("CONCAT('" . addslashes($remark) . " \n', COALESCE(Remark, ''))")
-        ]);
+            $remark = "HANDOVER CONFIRMED on {$now->toDateTimeString()} by {$handoverBy} to {$handoverTo}. " . ($notes !== '' ? "Notes: {$notes}" : '');
+            $newRemark = $remark . " \n" . (string) ($request->Remark ?? '');
 
-        return DB::table('stock_request')->where('SR_No', $srNo)->first();
+            DB::table('stock_request')->where('SR_No', $srNo)->update([
+                'Status'      => 'HANDOVER_CONFIRMED',
+                'Date_Pickup' => $now->toDateString(),
+                'Remark'      => $newRemark,
+            ]);
+
+            return DB::table('stock_request')->where('SR_No', $srNo)->first();
+        });
     }
 
     /**
@@ -821,23 +820,32 @@ class GaInventoryService
         }
 
         return DB::transaction(function () use ($productCode, $fromLocation, $toLocation, $fromWhId, $toWhId, $qty, $transferNo, $reason, $user) {
-            // Deduct from origin supplies
+            // Deduct from origin supplies with row lock & atomic conditional decrement
             $originSupply = DB::table('supplies')
                 ->where('Product_Code', $productCode)
                 ->where('Location', $fromLocation)
                 ->where('Qty', '>=', $qty)
+                ->lockForUpdate()
                 ->first();
 
             if (!$originSupply) {
                 throw new InvalidArgumentException("Stok tidak mencukupi di lokasi {$fromLocation} untuk {$productCode}.");
             }
 
-            DB::table('supplies')->where('ID', $originSupply->ID)->decrement('Qty', $qty);
+            $affected = DB::table('supplies')
+                ->where('ID', $originSupply->ID)
+                ->where('Qty', '>=', $qty)
+                ->decrement('Qty', $qty);
+
+            if ($affected !== 1) {
+                throw new InvalidArgumentException("Stok tidak mencukupi di lokasi {$fromLocation} untuk {$productCode}.");
+            }
 
             // Add or increment in destination supplies
             $destSupply = DB::table('supplies')
                 ->where('Product_Code', $productCode)
                 ->where('Location', $toLocation)
+                ->lockForUpdate()
                 ->first();
 
             if ($destSupply) {
@@ -1122,15 +1130,14 @@ class GaInventoryService
         }
 
         return DB::transaction(function () use ($productCode, $location, $whId, $type, $qty, $reason, $username, $user, $data) {
-            $supply = DB::table('supplies')
+            $lockedSupplies = DB::table('supplies')
                 ->where('Product_Code', $productCode)
                 ->where('Location', $location)
-                ->first();
+                ->lockForUpdate()
+                ->get();
 
-            $systemQty = (float) DB::table('supplies')
-                ->where('Product_Code', $productCode)
-                ->where('Location', $location)
-                ->sum('Qty');
+            $supply = $lockedSupplies->first();
+            $systemQty = (float) $lockedSupplies->sum('Qty');
 
             // Ambil WAC terkini dari ledger atau fallback harga supplies / product_code
             $lastBalance = $this->balanceAsOf($productCode, $location, $whId);
@@ -1160,13 +1167,28 @@ class GaInventoryService
                 }
                 $physicalQty = $systemQty - $qty;
 
-                // Kurangi supplies
-                DB::table('supplies')
-                    ->where('Product_Code', $productCode)
-                    ->where('Location', $location)
-                    ->where('Qty', '>', 0)
-                    ->limit(1)
-                    ->decrement('Qty', $qty);
+                // Kurangi supplies secara atomik
+                $remaining = $qty;
+                foreach ($lockedSupplies as $supRow) {
+                    if ($remaining <= 0) {
+                        break;
+                    }
+                    $avail = (float) $supRow->Qty;
+                    if ($avail <= 0) {
+                        continue;
+                    }
+                    $deduct = min($avail, $remaining);
+                    $affected = DB::table('supplies')
+                        ->where('ID', $supRow->ID)
+                        ->where('Qty', '>=', $deduct)
+                        ->decrement('Qty', $deduct);
+                    if ($affected === 1) {
+                        $remaining -= $deduct;
+                    }
+                }
+                if ($remaining > 0.0001) {
+                    throw new InvalidArgumentException("Stok sistem tidak mencukupi untuk adjustment keluar ($qty).");
+                }
 
                 // Catat ke GA Ledger
                 $this->record([
