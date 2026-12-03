@@ -189,6 +189,7 @@ class AssetHandoverReturnedApprovalController extends Controller
             echo "<row id='{$value->ID}'>";
                 echo "<cell>{$nomor}</cell>";
                 echo '<cell>' . htmlspecialchars((string) $value->Purchase_Type) . '</cell>';
+                echo '<cell>' . htmlspecialchars((string) ($value->Asset_No ?? '')) . '</cell>';
                 echo '<cell>' . htmlspecialchars((string) $value->Product_Code) . '</cell>';
                 echo '<cell>' . htmlspecialchars((string) $value->Description) . '</cell>';
                 echo '<cell>' . htmlspecialchars((string) $value->Qty) . '</cell>';
@@ -208,7 +209,6 @@ class AssetHandoverReturnedApprovalController extends Controller
                 echo '<cell>' . htmlspecialchars((string) ($value->Returned_Condition ?? 'Baik')) . '</cell>';
                 echo '<cell>' . htmlspecialchars((string) ($value->Returned_Date ?? date('Y-m-d'))) . '</cell>';
                 echo '<cell>' . htmlspecialchars((string) ($value->Returned_Remark ?? '')) . '</cell>';
-                echo '<cell>' . htmlspecialchars((string) ($value->Asset_No ?? '')) . '</cell>';
             echo '</row>';
             $nomor++;
         }

@@ -43,6 +43,7 @@ class TicketService
     const STATUS_TESTING = 'TESTING';
     const STATUS_SYSTEM_NORMAL = 'SYSTEM_NORMAL';
     const STATUS_WAITING_MANAGER_APPROVAL = 'WAITING_MANAGER_APPROVAL';
+    const STATUS_WAITING_SPARE_PART = 'WAITING_SPARE_PART';
     const STATUS_DEVICE_PREPARATION = 'DEVICE_PREPARATION';
     const STATUS_ASSIGNED_TO_USER = 'ASSIGNED_TO_USER';
     const STATUS_HANDOVER = 'HANDOVER';
@@ -112,11 +113,25 @@ class TicketService
         $reporter = $user;
         $onBehalfId = !empty($data['On_Behalf_Of_User_Id']) ? (int) $data['On_Behalf_Of_User_Id'] : null;
         if ($onBehalfId) {
-            $onBehalf = DB::table('users')->where('id', $onBehalfId)->first();
+            $onBehalf = DB::table('users')
+                ->where('id', $onBehalfId)
+                ->where('Status', 'ACTIVE')
+                ->first();
             if (!$onBehalf) {
-                throw new InvalidArgumentException('User yang diwakilkan tidak ditemukan.');
+                throw new InvalidArgumentException('User yang diwakilkan tidak ditemukan atau tidak aktif.');
             }
             $reporter = $onBehalf;
+        }
+
+        $assetNoCheck = trim((string) ($data['Asset_No'] ?? ''));
+        if ($assetNoCheck !== '') {
+            $assetRow = DB::table('asset_list')->where('Asset_No', $assetNoCheck)->first();
+            if (!$assetRow) {
+                throw new InvalidArgumentException('Aset ' . $assetNoCheck . ' tidak ditemukan di master asset_list.');
+            }
+            if (strtoupper((string) ($assetRow->Status ?? '')) === 'DISPOSED') {
+                throw new InvalidArgumentException('Aset ' . $assetNoCheck . ' berstatus DISPOSED.');
+            }
         }
 
         $subject = trim((string) ($data['Ticket_Subject'] ?? ''));
@@ -328,14 +343,21 @@ class TicketService
         });
     }
 
-    public function assign($ticketId, array $data, $user, $keepStatus = false)
+    public function assign($ticketId, array $data, $user, $keepStatus = false, ?string $expectedDomain = null)
     {
         $ticketId = (int) $ticketId;
         $type = strtoupper(trim((string) ($data['Assignee_Type'] ?? 'USER')));
 
-        return DB::transaction(function () use ($ticketId, $data, $user, $type, $keepStatus) {
+        return DB::transaction(function () use ($ticketId, $data, $user, $type, $keepStatus, $expectedDomain) {
             $ticket = DB::table('ticket')->where('ID', $ticketId)->lockForUpdate()->first();
             $this->assertGaTicket($ticket);
+
+            if ($expectedDomain !== null) {
+                $domain = strtoupper((string) DB::table('ga_ticket')->where('Ticket_ID', $ticketId)->value('Domain_Type'));
+                if ($domain !== strtoupper($expectedDomain)) {
+                    throw new InvalidArgumentException('Tiket tidak termasuk domain ' . $expectedDomain . '.');
+                }
+            }
 
             if (in_array(strtoupper((string) $ticket->Ticket_Status), [self::STATUS_CLOSED, self::STATUS_REJECTED], true)) {
                 throw new InvalidArgumentException('Tiket yang sudah CLOSED/REJECTED tidak dapat di-assign.');
@@ -459,7 +481,7 @@ class TicketService
         });
     }
 
-    public function comment($ticketId, $comment, $isInternal, $user)
+    public function comment($ticketId, $comment, $isInternal, $user, ?string $expectedDomain = null)
     {
         $ticketId = (int) $ticketId;
         $comment = trim((string) $comment);
@@ -467,9 +489,16 @@ class TicketService
             throw new InvalidArgumentException('Komentar tidak boleh kosong.');
         }
 
-        return DB::transaction(function () use ($ticketId, $comment, $isInternal, $user) {
+        return DB::transaction(function () use ($ticketId, $comment, $isInternal, $user, $expectedDomain) {
             $ticket = DB::table('ticket')->where('ID', $ticketId)->lockForUpdate()->first();
             $this->assertGaTicket($ticket);
+
+            if ($expectedDomain !== null) {
+                $domain = strtoupper((string) DB::table('ga_ticket')->where('Ticket_ID', $ticketId)->value('Domain_Type'));
+                if ($domain !== strtoupper($expectedDomain)) {
+                    throw new InvalidArgumentException('Tiket tidak termasuk domain ' . $expectedDomain . '.');
+                }
+            }
 
             $now = Carbon::now();
             $commentId = DB::table('ga_ticket_comment')->insertGetId([
@@ -697,6 +726,18 @@ class TicketService
             }
         }
 
+        if (!empty($filters['scope_user_id'])) {
+            $uid = (int) $filters['scope_user_id'];
+            $uname = (string) ($filters['scope_username'] ?? '');
+            $query->where(function ($q) use ($uid, $uname) {
+                $q->where('g.Reporter_User_Id', $uid)
+                    ->orWhere('g.Assignee_User_Id', $uid);
+                if ($uname !== '') {
+                    $q->orWhere('t.Created_By', $uname);
+                }
+            });
+        }
+
         return $query;
     }
 
@@ -719,6 +760,18 @@ class TicketService
             $query->where('t.Ticket_Status', strtoupper(trim((string) $filters['status'])));
         }
 
+        if (!empty($filters['scope_user_id'])) {
+            $uid = (int) $filters['scope_user_id'];
+            $uname = (string) ($filters['scope_username'] ?? '');
+            $query->where(function ($q) use ($uid, $uname) {
+                $q->where('g.Reporter_User_Id', $uid)
+                    ->orWhere('g.Assignee_User_Id', $uid);
+                if ($uname !== '') {
+                    $q->orWhere('t.Created_By', $uname);
+                }
+            });
+        }
+
         return $query;
     }
 
@@ -731,15 +784,20 @@ class TicketService
             ->get();
     }
 
-    public function comments($ticketId)
+    public function comments($ticketId, bool $includeInternal = true)
     {
-        return DB::table('ga_ticket_comment as c')
+        $query = DB::table('ga_ticket_comment as c')
             ->leftJoin('users as u', 'u.username', '=', 'c.Created_By')
             ->where('c.Ticket_ID', (int) $ticketId)
             ->orderBy('c.Created_At', 'asc')
             ->orderBy('c.ID', 'asc')
-            ->select('c.*', 'u.Name as User_Name')
-            ->get();
+            ->select('c.*', 'u.Name as User_Name');
+
+        if (!$includeInternal) {
+            $query->where('c.Is_Internal', 0);
+        }
+
+        return $query->get();
     }
 
     public function assignments($ticketId)
@@ -877,6 +935,7 @@ class TicketService
             self::STATUS_TESTING => 'Testing Sistem',
             self::STATUS_SYSTEM_NORMAL => 'Sistem Normal',
             self::STATUS_WAITING_MANAGER_APPROVAL => 'Menunggu Approval Manager',
+            self::STATUS_WAITING_SPARE_PART => 'Menunggu Spare Part',
             self::STATUS_DEVICE_PREPARATION => 'Persiapan Perangkat',
             self::STATUS_ASSIGNED_TO_USER => 'Assign ke User',
             self::STATUS_HANDOVER => 'Serah Terima',

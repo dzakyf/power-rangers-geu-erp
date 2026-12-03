@@ -28,7 +28,7 @@ function ClosePRNew() {
 function ShowPict() {
     var selId = AHProductList.getSelectedId();
     if (!selId) return;
-    var Foto = AHProductList.cells(selId, 9).getValue();
+    var Foto = AHProductList.cells(selId, 11).getValue();
     $('#PRPict').attr("src", Foto || '');
 }
 
@@ -48,29 +48,32 @@ function AddPRList() {
         return;
     }
 
-    var Product_Code = AHProductList.cells(idProduct, 1).getValue();
-    var Product_Desc = AHProductList.cells(idProduct, 2).getValue();
-    var Specification = AHProductList.cells(idProduct, 3).getValue();
-    var Product_Category = AHProductList.cells(idProduct, 4).getValue();
-    var Product_Sub_Category = AHProductList.cells(idProduct, 5).getValue();
-    var Product_Sub_Sub_Category = AHProductList.cells(idProduct, 6).getValue();
-    var UnitName = AHProductList.cells(idProduct, 8).getValue();
-    var Prices = AHProductList.cells(idProduct, 11).getValue();
-    var Product_Brand = AHProductList.cells(idProduct, 12).getValue();
-    var Asset_No = String(AHProductList.cells(idProduct, 13).getValue() || '').trim();
+    var Asset_No = String(AHProductList.cells(idProduct, 1).getValue() || '').trim();
+    var isSupplyRow = String(idProduct).indexOf('sup-') === 0 || Asset_No.toUpperCase() === 'NON-ASSET';
+    var normalizedAssetNo = isSupplyRow ? '' : Asset_No;
+    var Product_Code = AHProductList.cells(idProduct, 2).getValue();
+    var Product_Desc = AHProductList.cells(idProduct, 3).getValue();
+    var Specification = AHProductList.cells(idProduct, 5).getValue();
+    var Product_Category = AHProductList.cells(idProduct, 6).getValue();
+    var Product_Sub_Category = AHProductList.cells(idProduct, 7).getValue();
+    var Product_Sub_Sub_Category = AHProductList.cells(idProduct, 8).getValue();
+    var UnitName = AHProductList.cells(idProduct, 10).getValue();
+    var Prices = AHProductList.cells(idProduct, 13).getValue();
+    var Product_Brand = AHProductList.cells(idProduct, 14).getValue();
+    var Product_Type = AHProductList.getColumnsNum() > 15 ? AHProductList.cells(idProduct, 15).getValue() : '';
 
-    if (Asset_No !== '' && AssetHandoverDetail.getColumnsNum() > 17) {
+    if (normalizedAssetNo !== '') {
         var duplicateFound = false;
         AssetHandoverDetail.forEachRow(function(rId) {
             if (String(rId) !== String(id)) {
-                var existingAssetNo = String(AssetHandoverDetail.cells(rId, 17).getValue() || '').trim();
-                if (existingAssetNo === Asset_No) {
+                var existingAssetNo = String(AssetHandoverDetail.cells(rId, 2).getValue() || '').trim();
+                if (existingAssetNo === normalizedAssetNo) {
                     duplicateFound = true;
                 }
             }
         });
         if (duplicateFound) {
-            alert('Asset No ' + Asset_No + ' sudah dipilih pada baris lain.');
+            alert('Asset No ' + normalizedAssetNo + ' sudah dipilih pada baris lain.');
             return;
         }
     }
@@ -80,22 +83,20 @@ function AddPRList() {
     if (isNaN(priceNum)) priceNum = 0;
 
     AssetHandoverDetail.cells(id, 1).setValue(Product_Sub_Sub_Category);
-    AssetHandoverDetail.cells(id, 2).setValue(Product_Code);
-    AssetHandoverDetail.cells(id, 3).setValue(Product_Desc);
-    AssetHandoverDetail.cells(id, 4).setValue(qtyNum);
-    AssetHandoverDetail.cells(id, 5).setValue(Product_Brand);
-    AssetHandoverDetail.cells(id, 6).setValue('');
-    AssetHandoverDetail.cells(id, 7).setValue(Specification);
-    AssetHandoverDetail.cells(id, 8).setValue('Baik');
-    AssetHandoverDetail.cells(id, 9).setValue(UnitName);
-    AssetHandoverDetail.cells(id, 10).setValue('');
-    AssetHandoverDetail.cells(id, 11).setValue(Product_Category);
-    AssetHandoverDetail.cells(id, 12).setValue(Product_Sub_Category);
-    AssetHandoverDetail.cells(id, 13).setValue(priceNum);
-    AssetHandoverDetail.cells(id, 14).setValue(qtyNum * priceNum);
-    if (AssetHandoverDetail.getColumnsNum() > 17) {
-        AssetHandoverDetail.cells(id, 17).setValue(Asset_No);
-    }
+    AssetHandoverDetail.cells(id, 2).setValue(isSupplyRow ? 'NON-ASSET' : normalizedAssetNo);
+    AssetHandoverDetail.cells(id, 3).setValue(Product_Code);
+    AssetHandoverDetail.cells(id, 4).setValue(Product_Desc);
+    AssetHandoverDetail.cells(id, 5).setValue(qtyNum);
+    AssetHandoverDetail.cells(id, 6).setValue(Product_Brand);
+    AssetHandoverDetail.cells(id, 7).setValue(Product_Type || '');
+    AssetHandoverDetail.cells(id, 8).setValue(Specification);
+    AssetHandoverDetail.cells(id, 9).setValue('Baik');
+    AssetHandoverDetail.cells(id, 10).setValue(UnitName);
+    AssetHandoverDetail.cells(id, 11).setValue('');
+    AssetHandoverDetail.cells(id, 12).setValue(Product_Category);
+    AssetHandoverDetail.cells(id, 13).setValue(Product_Sub_Category);
+    AssetHandoverDetail.cells(id, 14).setValue(priceNum);
+    AssetHandoverDetail.cells(id, 15).setValue(qtyNum * priceNum);
 
     if (typeof PAssetHandoverDetail !== 'undefined' && PAssetHandoverDetail && typeof PAssetHandoverDetail.setUpdated === 'function') {
         if (!PAssetHandoverDetail.getState(id)) {
@@ -109,14 +110,15 @@ function AddPRList() {
 
 AHProductList = new dhtmlXGridObject('AHPRODUCTLIST');
 AHProductList.setImagePath("./dhtmlx/imgs/");
-AHProductList.setHeader("No.,Product Code,Description,Specification,Category,Sub Category,Sub Sub Category,Current Stock,Unit,Foto,Dim,Price,Product Brand,Asset No,SN");
-AHProductList.attachHeader("&nbsp;,#text_filter,#text_filter,&nbsp;,&nbsp;,&nbsp;,&nbsp;,#text_filter,&nbsp;,&nbsp;,&nbsp;,&nbsp;,#text_filter,#text_filter,#text_filter");
-AHProductList.setInitWidths("35,100,180,150,95,95,100,75,55,70,70,80,100,120,110");
-AHProductList.setColAlign("center,center,left,left,center,center,center,right,left,center,center,right,center,center,center");
-AHProductList.setColTypes("dyn,ro,ro,ro,ro,ro,ro,ro,ro,ro,ro,ro,ro,ro,ro");
-AHProductList.setColSorting("int,str,str,str,str,str,str,int,str,str,str,int,str,str,str");
-AHProductList.setColumnHidden(9, true);
-AHProductList.setColumnHidden(10, true);
+AHProductList.setHeader("No.,Asset No,Product Code,Description,SN,Specification,Category,Sub Category,Sub Sub Category,Current Stock,Unit,Foto,Dim,Price,Product Brand,Product Type");
+AHProductList.attachHeader("&nbsp;,#text_filter,#text_filter,#text_filter,#text_filter,&nbsp;,&nbsp;,&nbsp;,&nbsp;,#text_filter,&nbsp;,&nbsp;,&nbsp;,&nbsp;,#text_filter,&nbsp;");
+AHProductList.setInitWidths("35,135,105,180,110,150,95,95,100,75,55,70,70,80,100,90");
+AHProductList.setColAlign("center,center,center,left,center,left,center,center,center,right,left,center,center,right,center,center");
+AHProductList.setColTypes("ro,ro,ro,ro,ro,ro,ro,ro,ro,ro,ro,ro,ro,ro,ro,ro");
+AHProductList.setColSorting("int,str,str,str,str,str,str,str,str,int,str,str,str,int,str,str");
+AHProductList.setColumnHidden(11, true);
+AHProductList.setColumnHidden(12, true);
+AHProductList.setColumnHidden(15, true);
 AHProductList.attachEvent("onRowSelect", ShowPict);
 AHProductList.attachEvent("onRowDblClicked", function(rId) {
     AHProductList.selectRowById(rId);

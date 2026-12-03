@@ -12,7 +12,7 @@
         display: flex;
         justify-content: space-around;
         align-items: center;
-        padding: 8px 4px calc(8px + env(safe-area-inset-bottom));
+        padding: 8px 4px 0 0;
         z-index: 1050;
         box-shadow: 0 -4px 18px rgba(6, 78, 59, 0.06);
     }

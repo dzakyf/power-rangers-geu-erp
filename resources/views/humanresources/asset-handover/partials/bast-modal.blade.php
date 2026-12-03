@@ -9,7 +9,7 @@
         </div>
         <div class="d-flex flex-wrap gap-2">
             <a href="{{ url('hrd-asset-handover-bast-print?Handover_No=' . urlencode($ah->Handover_No) . '&doc_type=' . $docType) }}" target="_blank" class="btn btn-danger btn-sm">
-                <i class="fa fa-print me-1"></i> Cetak BAST {{ $docType === 'RETURN' ? 'Return' : 'Handover' }} (mPDF)
+                <i class="fa fa-print me-1"></i> Cetak BAST {{ $docType === 'RETURN' ? 'Return' : 'Handover' }}
             </a>
             <div class="btn-group btn-group-sm" role="group">
                 <button type="button" class="btn {{ $docType === 'HANDOVER' ? 'btn-primary' : 'btn-outline-primary' }}"

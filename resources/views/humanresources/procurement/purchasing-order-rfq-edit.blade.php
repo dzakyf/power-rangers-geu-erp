@@ -42,7 +42,7 @@
                     <label class="font-weight-bold text-dark mb-1">Status RFQ</label>
                     @php $curStatus = strtoupper(trim((string) $header->Status)); @endphp
                     <select name="status" class="form-control form-control-sm">
-                        @foreach(['DRAFT', 'SENT', 'RESPONDED', 'AWARDED', 'CLOSED', 'CANCELLED'] as $st)
+                        @foreach(['DRAFT', 'SENT', 'CANCELLED'] as $st)
                             <option value="{{ $st }}" {{ $curStatus === $st ? 'selected' : '' }}>{{ $st }}</option>
                         @endforeach
                     </select>

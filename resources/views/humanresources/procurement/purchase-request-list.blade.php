@@ -151,9 +151,9 @@
     <!-- Bottom Action Bar (Tanpa Double Click) -->
     <div class="pr-bottom-toolbar">
         <div class="d-flex flex-wrap align-items-center" style="gap: 8px;">
-            <button type="button" id="BtnCekDetailPR" class="btn btn-success pr-action-btn shadow-sm">
+            <!-- <button type="button" id="BtnCekDetailPR" class="btn btn-success pr-action-btn shadow-sm">
                 <i class="fas fa-eye"></i> Cek Detail PR &amp; Tahapan
-            </button>
+            </button> -->
 
             <button type="button" id="PrintPRProcurement" name="PrintPRProcurement" class="btn btn-dark pr-action-btn shadow-sm">
                 <i class="fas fa-print"></i> Cetak PR

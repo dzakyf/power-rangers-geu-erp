@@ -30,6 +30,7 @@ class Kernel extends ConsoleKernel
         $schedule->command('permits:send-expiry-reminders')->dailyAt('07:00');
         $schedule->command('vehicle:send-document-reminders')->dailyAt('07:30');
         $schedule->command('vehicle:check-maintenance-schedules')->dailyAt('07:40');
+        $schedule->command('it-maintenance:process-schedules')->dailyAt('07:15')->withoutOverlapping();
         $schedule->command('roster:generate-schedules --days=30')->dailyAt('01:00');
         $schedule->command('performance:send-pip-reminders')->weeklyOn(1, '08:00'); // Setiap Senin Pukul 08:00
         $schedule->command('performance:send-probation-reminders')->dailyAt('07:45');

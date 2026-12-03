@@ -358,13 +358,19 @@ class AssetTicketingService
      */
     public function createProcurementRequest(array $data, object $user): array
     {
+        $category = strtoupper(trim((string) ($data['Category'] ?? 'ASSET')));
+        if ($category === '') {
+            $category = 'ASSET';
+        }
+        $suppliesType = strtoupper(trim((string) ($data['Supplies_Type'] ?? ($category === 'ASSET' ? 'ASSET' : 'NON-OPS'))));
+
         $reqType = strtoupper(trim((string) ($data['Asset_Request_Type'] ?? 'NEW')));
         if (!in_array($reqType, ['NEW', 'REPLACEMENT'], true)) {
             $reqType = 'NEW';
         }
 
         $assetNo = trim((string) ($data['Asset_No'] ?? ''));
-        if ($reqType === 'REPLACEMENT' && $assetNo === '') {
+        if ($category === 'ASSET' && $reqType === 'REPLACEMENT' && $assetNo === '') {
             throw new InvalidArgumentException('Asset No wajib diisi untuk pengadaan penggantian aset.');
         }
 
@@ -376,39 +382,78 @@ class AssetTicketingService
         $qty = max(1, (float) ($data['Qty'] ?? 1));
         $estPrice = max(0, (float) ($data['Est_Price'] ?? 0));
         $totalBudget = $qty * $estPrice;
-        $location = trim((string) ($data['Location'] ?? ($user->Location ?? 'GEU-HO')));
+        $items = !empty($data['Items']) && is_array($data['Items']) ? $data['Items'] : null;
+        if ($items) {
+            $totalBudget = 0.0;
+            foreach ($items as $it) {
+                $itQty = max(1, (float) ($it['Qty'] ?? 1));
+                $itPrice = max(0, (float) ($it['Est_Price'] ?? 0));
+                $totalBudget += ($itQty * $itPrice);
+            }
+        }
 
-        $prId = DB::transaction(function () use ($data, $user, $reqType, $assetNo, $itemName, $qty, $estPrice, $totalBudget, $location) {
-            $counter = DB::table('purchase_request')->whereYear('Created_Date', date('Y'))->count() + 1;
+        $location = trim((string) ($data['Location'] ?? ($user->Location ?? 'GEU-HO')));
+        $reference = mb_substr(trim((string) ($data['Reference'] ?? ($assetNo !== '' ? $assetNo : ''))), 0, 30);
+        $productCode = trim((string) ($data['Product_Code'] ?? ''));
+
+        $prId = DB::transaction(function () use ($data, $user, $category, $suppliesType, $reqType, $assetNo, $productCode, $reference, $itemName, $qty, $estPrice, $totalBudget, $location, $items) {
+            $counter = DB::table('purchase_request')->whereYear('Created_Date', date('Y'))->lockForUpdate()->count() + 1;
             $prNo = 'PR/' . $location . '/' . date('Ym') . '/' . str_pad((string) $counter, 4, '0', STR_PAD_LEFT);
+            while (DB::table('purchase_request')->where('PR_No', $prNo)->exists()) {
+                $counter++;
+                $prNo = 'PR/' . $location . '/' . date('Ym') . '/' . str_pad((string) $counter, 4, '0', STR_PAD_LEFT);
+            }
+
+            $remarkText = trim((string) ($data['Remark'] ?? ($reqType === 'REPLACEMENT' ? 'Penggantian aset ' . $assetNo : 'Pengadaan: ' . $itemName)));
 
             $id = DB::table('purchase_request')->insertGetId([
                 'PR_No'              => $prNo,
-                'Category'           => 'ASSET',
-                'Asset_No'           => $assetNo !== '' ? $assetNo : null,
+                'PR_Date'            => date('Y-m-d'),
+                'Supplies_Type'      => mb_substr($suppliesType, 0, 40),
+                'Category'           => mb_substr($category, 0, 50),
+                'Asset_No'           => $assetNo !== '' ? mb_substr($assetNo, 0, 50) : null,
                 'Asset_Request_Type' => $reqType,
-                'Location'           => $location,
-                'Department'         => $user->Department ?? 'HCGA',
-                'Estimated_Budget'   => $totalBudget,
-                'Remark'             => trim((string) ($data['Remark'] ?? ($reqType === 'REPLACEMENT' ? 'Penggantian aset ' . $assetNo : 'Pengadaan aset baru: ' . $itemName))),
+                'Location'           => mb_substr($location, 0, 30),
+                'Department'         => mb_substr((string) ($user->Department ?? 'HCGA'), 0, 30),
+                'Request_By'         => mb_substr((string) ($user->username ?? 'system'), 0, 30),
+                'Reference'          => $reference !== '' ? $reference : null,
+                'Estimated_Budget'   => round($totalBudget, 2),
+                'Supplier_ID'        => '',
+                'Supplier_Name'      => '',
+                'Remark'             => mb_substr($remarkText, 0, 255),
                 'Status'             => 'CREATED',
-                'Created_By'         => $user->username ?? 'system',
+                'Created_By'         => mb_substr((string) ($user->username ?? 'system'), 0, 55),
                 'Created_Date'       => now(),
             ]);
 
             if (DB::getSchemaBuilder()->hasTable('purchase_request_dtl')) {
-                DB::table('purchase_request_dtl')->insert([
-                    'PR_No'             => $prNo,
-                    'Purchase_Category' => 'ASSET',
-                    'Category'          => 'ASSET',
-                    'Product_Desc'      => $itemName,
-                    'Qty'               => $qty,
-                    'Unit'              => trim((string) ($data['Unit'] ?? 'UNIT')),
-                    'Default_Price'     => $estPrice,
-                    'Prices'            => $totalBudget,
-                    'Location'          => $location,
-                    'Remark'            => trim((string) ($data['Specification'] ?? '')),
-                ]);
+                $dtlRows = $items ?: [[
+                    'Product_Code'  => $productCode,
+                    'Product_Desc'  => $itemName,
+                    'Qty'           => $qty,
+                    'Unit'          => trim((string) ($data['Unit'] ?? 'UNIT')),
+                    'Est_Price'     => $estPrice,
+                    'Specification' => trim((string) ($data['Specification'] ?? '')),
+                ]];
+
+                foreach ($dtlRows as $dtl) {
+                    $dQty = max(1, (float) ($dtl['Qty'] ?? 1));
+                    $dPrice = max(0, (float) ($dtl['Est_Price'] ?? 0));
+                    DB::table('purchase_request_dtl')->insert([
+                        'PR_No'             => mb_substr($prNo, 0, 50),
+                        'Purchase_Category' => mb_substr($category, 0, 50),
+                        'Category'          => mb_substr($category, 0, 20),
+                        'Product_Code'      => !empty($dtl['Product_Code']) ? mb_substr(trim((string) $dtl['Product_Code']), 0, 50) : null,
+                        'Product_Desc'      => trim((string) ($dtl['Product_Desc'] ?? $itemName)),
+                        'Qty'               => (int) ceil($dQty),
+                        'Unit'              => mb_substr(trim((string) ($dtl['Unit'] ?? ($data['Unit'] ?? 'UNIT'))), 0, 255),
+                        'Default_Price'     => $dPrice,
+                        'Prices'            => round($dQty * $dPrice, 2),
+                        'Location'          => mb_substr($location, 0, 30),
+                        'Remark'            => trim((string) ($dtl['Specification'] ?? ($data['Specification'] ?? ''))),
+                        'Reference'         => $reference !== '' ? $reference : $prNo,
+                    ]);
+                }
             }
 
             return $id;

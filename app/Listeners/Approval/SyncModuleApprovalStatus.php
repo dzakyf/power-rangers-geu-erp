@@ -6,6 +6,7 @@ use App\Events\Approval\ApprovalRequestUpdated;
 use App\Services\Approval\RequisitionApprovalService;
 use App\Services\Approval\StatusChangeApprovalService;
 use App\Services\GA\GaTicketApprovalService;
+use App\Services\GA\ItMaintenanceWorkOrderService;
 use App\Services\GA\ItTicketService;
 use App\Services\GA\WorkOrderService;
 use Illuminate\Support\Facades\DB;
@@ -59,11 +60,13 @@ class SyncModuleApprovalStatus
             'VEHICLE_LOGBOOK'            => 'handleVehicleLogbook',
             'VEHICLE_MAINTENANCE'        => 'handleVehicleMaintenance',
             'IT_DEVICE_REQUEST'          => 'handleItDeviceRequest',
+            'IT_MAINTENANCE_VERIFICATION'=> 'handleItMaintenanceVerification',
             'GA_TICKET_DEPT_HEAD'        => 'handleGaTicketDeptHead',
             'GA_TICKET_BUDGET'           => 'handleGaTicketBudget',
             'STORAGE_DOCUMENT'           => 'handleStorageDocument',
             'ASSET_HANDOVER'             => 'handleAssetHandover',
             'ASSET_HANDOVER_RETURN'      => 'handleAssetHandoverReturn',
+            'PURCHASE_ORDER'             => 'handlePurchaseOrder',
         ];
 
         $method = $handlers[$type] ?? null;
@@ -96,6 +99,70 @@ class SyncModuleApprovalStatus
             }
         }
     }
+
+
+    protected function handlePurchaseOrder(int $requestId, ?string $status): void
+    {
+        $req = DB::table('approval_request')->where('ID', $requestId)->first();
+        if (!$req) {
+            return;
+        }
+
+        $po = null;
+        if (!empty($req->Map_To)) {
+            $po = DB::table('purchase_order')->where('ID', (int) $req->Map_To)->first();
+        }
+        if (!$po) {
+            $po = DB::table('purchase_order')->where('Approval_Request_ID', $requestId)->first();
+        }
+        if (!$po && !empty($req->Request_No)) {
+            $po = DB::table('purchase_order')->where('PO_No', (string) $req->Request_No)->first();
+        }
+
+        if (!$po) {
+            return;
+        }
+
+        $statusUpper = strtoupper((string) ($status ?? $req->Status ?? ''));
+        $updatePo    = [];
+
+        if (\Illuminate\Support\Facades\Schema::hasColumn('purchase_order', 'Approval_Status') && $statusUpper !== '') {
+            $updatePo['Approval_Status'] = $statusUpper;
+        }
+
+        if ($statusUpper === 'APPROVED') {
+            if (\Illuminate\Support\Facades\Schema::hasColumn('purchase_order', 'Approved_At')) {
+                $updatePo['Approved_At'] = $req->Updated_At ?? $req->Completed_At ?? now();
+            }
+            if (\Illuminate\Support\Facades\Schema::hasColumn('purchase_order', 'Approved_By')) {
+                $lastApprover = DB::table('approval_request_task as t')
+                    ->leftJoin('users as u', 'u.id', '=', 't.Acted_By')
+                    ->where('t.Request_ID', $requestId)
+                    ->whereIn('t.Status', ['APPROVED', 'AUTO_APPROVED'])
+                    ->orderByDesc('t.Stage_Order')
+                    ->orderByDesc('t.Acted_At')
+                    ->orderByDesc('t.ID')
+                    ->select('t.Acted_By', 'u.username', 'u.Name')
+                    ->first();
+
+                if ($lastApprover) {
+                    $updatePo['Approved_By'] = $lastApprover->username ?: ($lastApprover->Name ?: (string) $lastApprover->Acted_By);
+                }
+            }
+        } elseif (in_array($statusUpper, ['REJECTED', 'RETURNED', 'CANCELLED'], true)) {
+            if (\Illuminate\Support\Facades\Schema::hasColumn('purchase_order', 'Status')) {
+                $updatePo['Status'] = $statusUpper === 'CANCELLED' ? 'CANCELLED' : 'REJECTED';
+            }
+        }
+
+        if (!empty($updatePo)) {
+            DB::table('purchase_order')->where('ID', (int) $po->ID)->update($updatePo);
+        }
+    }
+
+
+
+
 
     protected function handleStatusChange(int $requestId): void
     {
@@ -169,6 +236,11 @@ class SyncModuleApprovalStatus
     protected function handleItDeviceRequest(int $requestId): void
     {
         app(ItTicketService::class)->syncApprovalStatus($requestId);
+    }
+
+    protected function handleItMaintenanceVerification(int $requestId): void
+    {
+        app(ItMaintenanceWorkOrderService::class)->syncVerificationApprovalStatus($requestId);
     }
 
     protected function handleGaTicketDeptHead(int $requestId): void

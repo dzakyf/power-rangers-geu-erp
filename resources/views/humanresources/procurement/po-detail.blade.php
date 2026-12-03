@@ -1,6 +1,7 @@
 @php
-    $statusPoUpper  = strtoupper($poHeader->Status ?? 'OPEN');
-    $statusRecUpper = strtoupper($poHeader->Status_Receive ?? 'OPEN');
+    $statusPoUpper       = strtoupper($poHeader->Status ?? 'OPEN');
+    $statusRecUpper      = strtoupper($poHeader->Status_Receive ?? 'OPEN');
+    $approvalStatusUpper = strtoupper(trim((string) ($poHeader->Approval_Status ?? '')));
 
     $poBadgeBg = '#1565c0';
     if ($statusPoUpper === 'DELIVERY') $poBadgeBg = '#ef6c00';
@@ -10,25 +11,107 @@
 
     $isDeliveryReached = in_array($statusPoUpper, ['DELIVERY', 'PARTIAL', 'RECEIVED']);
     $canReceive        = in_array($statusPoUpper, ['DELIVERY', 'PARTIAL']);
+
+    $approvalReq = null;
+    try {
+        if (\Illuminate\Support\Facades\Schema::hasTable('approval_request')) {
+            $approvalReq = !empty($poHeader->Approval_Request_ID)
+                ? DB::table('approval_request')->where('ID', (int) $poHeader->Approval_Request_ID)->first()
+                : DB::table('approval_request')->where('Request_No', $poHeader->PO_No)->orderByDesc('ID')->first();
+        }
+    } catch (\Throwable $e) {
+        $approvalReq = null;
+    }
+
+    $effectiveApprovalStatus = $approvalStatusUpper !== ''
+        ? $approvalStatusUpper
+        : strtoupper(trim((string) ($approvalReq->Status ?? 'PENDING')));
+
+    $isPoApproved      = ($effectiveApprovalStatus === 'APPROVED');
+    $canProsesDelivery = $isPoApproved && in_array($statusPoUpper, ['OPEN', 'APPROVED'], true);
+
+    $approvedByDisplay = trim((string) ($poHeader->Approved_By ?? ''));
+    $approvedAtDisplay = trim((string) ($poHeader->Approved_At ?? ''));
+
+    if (($approvedByDisplay === '' || $approvedAtDisplay === '') && $approvalReq && \Illuminate\Support\Facades\Schema::hasTable('approval_request_task')) {
+        try {
+            $lastApprovedTask = DB::table('approval_request_task as t')
+                ->leftJoin('users as u', 'u.id', '=', 't.Acted_By')
+                ->where('t.Request_ID', (int) $approvalReq->ID)
+                ->whereIn('t.Status', ['APPROVED', 'AUTO_APPROVED'])
+                ->orderByDesc('t.Stage_Order')
+                ->orderByDesc('t.Acted_At')
+                ->orderByDesc('t.ID')
+                ->select('t.Acted_By', 't.Acted_At', 'u.username', 'u.Name')
+                ->first();
+
+            if ($lastApprovedTask) {
+                if ($approvedByDisplay === '') {
+                    $approvedByDisplay = $lastApprovedTask->Name
+                        ?: ($lastApprovedTask->username ?: (string) ($lastApprovedTask->Acted_By ?? '-'));
+                }
+                if ($approvedAtDisplay === '') {
+                    $approvedAtDisplay = (string) ($lastApprovedTask->Acted_At ?? '-');
+                }
+            }
+        } catch (\Throwable $e) {
+            // Abaikan error fallback task
+        }
+    }
+
+    if ($approvedByDisplay === '') {
+        $approvedByDisplay = '-';
+    }
+    if ($approvedAtDisplay === '') {
+        $approvedAtDisplay = '-';
+    }
+
+    $approvalBadgeBg = '#f59e0b';
+    $approvalBadgeColor = '#111827';
+    if ($effectiveApprovalStatus === 'APPROVED') {
+        $approvalBadgeBg = '#1b5e20';
+        $approvalBadgeColor = '#ffffff';
+    } elseif (in_array($effectiveApprovalStatus, ['REJECTED', 'RETURNED', 'CANCELLED'], true)) {
+        $approvalBadgeBg = '#c62828';
+        $approvalBadgeColor = '#ffffff';
+    } elseif ($effectiveApprovalStatus === 'IN_PROGRESS') {
+        $approvalBadgeBg = '#0284c7';
+        $approvalBadgeColor = '#ffffff';
+    }
 @endphp
 
-<div class="card shadow-sm border-success mt-3 mb-4" style="border-radius: 10px; border-left: 5px solid #28a745;">
+<div class="card shadow-sm border-success mt-3 mb-4"
+     style="border-radius: 10px; border-left: 5px solid #28a745;"
+     data-po-approval-status="{{ $effectiveApprovalStatus }}">
     <div class="card-header bg-success text-white py-2 d-flex justify-content-between align-items-center flex-wrap">
         <h6 class="mb-0 font-weight-bold" style="font-size: 13px;">
             <i class="fas fa-file-invoice mr-2"></i>Detail Purchase Order (PO) &mdash; {{ $poHeader->PO_No }}
         </h6>
         <div class="d-flex align-items-center mt-1 mt-md-0">
-           <!-- Di header tombol aksi -->
-                @if(in_array($statusPoUpper, ['OPEN', 'APPROVED']))
-                    <button type="button" class="btn btn-sm font-weight-bold py-0 px-2 mr-1 shadow-sm" style="background-color:#ef6c00; color:#fff;" onclick="prosesDeliveryPO('{{ $poHeader->PO_No }}')">
-                        &#128666; Proses Delivery
-                    </button>
-                @endif
+            
 
-            <a href="{{ url('po-print') }}?PO_No={{ urlencode($poHeader->PO_No) }}" target="_blank" class="btn btn-sm btn-warning text-dark font-weight-bold py-0 px-2 mr-1 shadow-sm">
-                <i class="fas fa-print mr-1"></i> Cetak PDF PO
-            </a>
-            <button type="button" class="btn btn-sm btn-dark py-0 px-2" onclick="$('#PODetailDiv').html('');" title="Tutup Detail">
+            <!-- Di header tombol aksi -->
+                    @if($canProsesDelivery)
+                        <button type="button" class="btn btn-sm font-weight-bold py-0 px-2 mr-1 shadow-sm" style="background-color:#ef6c00; color:#fff;" onclick="prosesDeliveryPO('{{ $poHeader->PO_No }}')">
+                            &#128666; Proses Delivery
+                        </button>
+                    @elseif(in_array($statusPoUpper, ['OPEN', 'APPROVED'], true))
+                        <button type="button" class="btn btn-sm btn-secondary font-weight-bold py-0 px-2 mr-1" disabled title="PO belum APPROVED (Status Approval: {{ $effectiveApprovalStatus ?: 'BELUM APPROVED' }})">
+                            &#128666; Proses Delivery
+                        </button>
+                    @endif
+
+            @if($isPoApproved)
+                <a href="{{ url('po-print') }}?PO_No={{ urlencode($poHeader->PO_No) }}" target="_blank" class="btn btn-sm btn-warning text-dark font-weight-bold py-0 px-2 mr-1 shadow-sm">
+                    <i class="fas fa-print mr-1"></i> Cetak PDF PO
+                </a>
+            @else
+                <button type="button" class="btn btn-sm btn-secondary font-weight-bold py-0 px-2 mr-1" disabled title="Hanya tersedia untuk PO yang sudah APPROVED">
+                    <i class="fas fa-print mr-1"></i> Cetak PDF PO
+                </button>
+            @endif
+
+            <button type="button" class="btn btn-sm btn-dark py-0 px-2" onclick="$('#PODetailDiv').html(''); $('#POActionPanel').html('');" title="Tutup Detail">
                 <i class="fas fa-times"></i> Tutup
             </button>
         </div>
@@ -49,15 +132,15 @@
             </div>
 
             <div class="mt-1 mt-md-0">
-                @if($statusPoUpper === 'OPEN')
-                    <button type="button" class="btn btn-sm font-weight-bold shadow-sm" style="background-color:#ef6c00; color:#fff;" onclick="prosesDeliveryPO('{{ $poHeader->PO_No }}')">
-                        &#128666; Klik untuk Set Delivery (Kirim Vendor)
-                    </button>
-                @elseif(in_array($statusPoUpper, ['DELIVERY', 'PARTIAL']))
-                    <span class="font-weight-bold text-primary" style="font-size:11.5px;">&#9998; Silakan isi kolom "Qty Terima Sekarang" di tabel bawah lalu simpan penerimaan.</span>
-                @elseif($statusPoUpper === 'RECEIVED')
-                    <span style="background:#1b5e20; color:#fff; padding:4px 10px; border-radius:4px; font-weight:bold;">&#10004; BARANG SUDAH DITERIMA LENGKAP</span>
-                @endif
+                @if($canProsesDelivery)
+    <button type="button" class="btn btn-sm font-weight-bold py-0 px-2 mr-1 shadow-sm" style="background-color:#ef6c00; color:#fff;" onclick="prosesDeliveryPO('{{ $poHeader->PO_No }}')">
+        &#128666; Proses Delivery
+    </button>
+@elseif(in_array($statusPoUpper, ['OPEN', 'APPROVED'], true))
+    <button type="button" class="btn btn-sm btn-secondary font-weight-bold py-0 px-2 mr-1" disabled title="PO belum APPROVED (Status Approval: {{ $effectiveApprovalStatus ?: 'BELUM APPROVED' }})">
+        &#128666; Proses Delivery
+    </button>
+@endif
             </div>
         </div>
 
@@ -84,7 +167,10 @@
                 <span style="display:inline-block; background:#fbc02d; color:#000; font-weight:bold; padding:2px 8px; border-radius:4px; font-size:11px;">Receive: {{ $statusRecUpper }}</span><br>
                 <small class="text-muted">Termin: <strong>{{ $poHeader->Term_Payment ?? 'NET 30' }}</strong></small>
             </div>
-            <div class="col-12 border-top pt-2 mt-1">
+
+           
+
+            <div class="col-12 border-top pt-2 mt-2">
                 <span class="text-muted font-weight-bold">Catatan / Referensi Dokumen:</span>
                 <span class="text-dark ml-1">{{ $poHeader->Remark ?? '-' }}</span>
             </div>
@@ -211,8 +297,299 @@
                 </table>
             </div>
         </form>
+                     <!-- RINGKASAN INFORMASI APPROVAL PO -->
+           @php
+            $poApprovalReq = null;
+            $poApprovalTasks = collect();
+            $poCurrentCandidates = collect();
+            $poApprovalLogs = collect();
+
+            try {
+                if (\Illuminate\Support\Facades\Schema::hasTable('approval_request')) {
+                    $poApprovalReq = !empty($poHeader->Approval_Request_ID)
+                        ? DB::table('approval_request')->where('ID', (int) $poHeader->Approval_Request_ID)->first()
+                        : DB::table('approval_request')->where('Request_No', $poHeader->PO_No)->orderByDesc('ID')->first();
+                }
+
+                if ($poApprovalReq && \Illuminate\Support\Facades\Schema::hasTable('approval_request_task')) {
+                    $taskQuery = DB::table('approval_request_task as t')
+                        ->where('t.Request_ID', (int) $poApprovalReq->ID);
+
+                    if (\Illuminate\Support\Facades\Schema::hasTable('master_position')) {
+                        $taskQuery->leftJoin('master_position as mp', 'mp.ID', '=', 't.Position_ID');
+                    }
+                    if (\Illuminate\Support\Facades\Schema::hasTable('users')) {
+                        $taskQuery->leftJoin('users as u', 'u.id', '=', 't.Acted_By');
+                    }
+
+                    $selectTaskCols = ['t.*'];
+                    if (\Illuminate\Support\Facades\Schema::hasTable('master_position')) {
+                        $selectTaskCols[] = 'mp.Initial as Position_Code';
+                        $selectTaskCols[] = 'mp.Position as Position_Name';
+                    }
+                    if (\Illuminate\Support\Facades\Schema::hasTable('users')) {
+                        $selectTaskCols[] = 'u.username as Acted_Username';
+                        $selectTaskCols[] = 'u.Name as Acted_Name';
+                    }
+
+                    $poApprovalTasks = $taskQuery
+                        ->select($selectTaskCols)
+                        ->orderBy('t.Stage_Order', 'asc')
+                        ->orderBy('t.ID', 'asc')
+                        ->get();
+
+                    $activeTask = $poApprovalTasks->firstWhere('Status', 'PENDING')
+                        ?? $poApprovalTasks->firstWhere('Status', 'CLAIMED')
+                        ?? $poApprovalTasks->last();
+
+                    if ($activeTask && \Illuminate\Support\Facades\Schema::hasTable('approval_task_candidate')) {
+                        $candCols = \Illuminate\Support\Facades\Schema::getColumnListing('approval_task_candidate');
+                        $taskIdCol = in_array('Task_ID', $candCols, true) ? 'Task_ID' : (in_array('Task_Id', $candCols, true) ? 'Task_Id' : null);
+
+                        if ($taskIdCol) {
+                            $candQuery = DB::table('approval_task_candidate as c')
+                                ->where('c.' . $taskIdCol, (int) $activeTask->ID);
+
+                            $selectCandCols = ['c.*'];
+                            if (\Illuminate\Support\Facades\Schema::hasTable('users')) {
+                                $userCols = \Illuminate\Support\Facades\Schema::getColumnListing('users');
+                                $uidCol = in_array('User_Id', $candCols, true) ? 'User_Id' : (in_array('User_ID', $candCols, true) ? 'User_ID' : null);
+                                $unameCol = in_array('Username', $candCols, true) ? 'Username' : (in_array('username', $candCols, true) ? 'username' : null);
+
+                                if ($uidCol || $unameCol) {
+                                    $candQuery->leftJoin('users as u', function ($join) use ($uidCol, $unameCol) {
+                                        if ($uidCol) {
+                                            $join->on('u.id', '=', 'c.' . $uidCol);
+                                        }
+                                        if ($unameCol) {
+                                            $join->orOn('u.username', '=', 'c.' . $unameCol);
+                                        }
+                                    });
+                                }
+                                if (in_array('username', $userCols, true)) {
+                                    $selectCandCols[] = 'u.username';
+                                }
+                                if (in_array('Name', $userCols, true)) {
+                                    $selectCandCols[] = 'u.Name as User_Name';
+                                }
+                                if (in_array('Department', $userCols, true)) {
+                                    $selectCandCols[] = 'u.Department';
+                                }
+                            }
+
+                            $poCurrentCandidates = $candQuery->select($selectCandCols)->get();
+                        }
+                    }
+                }
+
+                if ($poApprovalReq && \Illuminate\Support\Facades\Schema::hasTable('approval_log')) {
+                    $logCols = \Illuminate\Support\Facades\Schema::getColumnListing('approval_log');
+                    $reqIdCol = in_array('Request_Id', $logCols, true) ? 'Request_Id' : (in_array('Request_ID', $logCols, true) ? 'Request_ID' : null);
+
+                    if ($reqIdCol) {
+                        $logQuery = DB::table('approval_log as l')
+                            ->where('l.' . $reqIdCol, (int) $poApprovalReq->ID);
+
+                        $selectLogCols = ['l.*'];
+                        $approverIdCol = in_array('Approver_Id', $logCols, true) ? 'Approver_Id' : (in_array('Approver_ID', $logCols, true) ? 'Approver_ID' : null);
+
+                        if ($approverIdCol && \Illuminate\Support\Facades\Schema::hasTable('users')) {
+                            $userCols = \Illuminate\Support\Facades\Schema::getColumnListing('users');
+                            $logQuery->leftJoin('users as u', 'u.id', '=', 'l.' . $approverIdCol);
+                            if (in_array('username', $userCols, true)) {
+                                $selectLogCols[] = 'u.username as Approver_Username';
+                            }
+                            if (in_array('Name', $userCols, true)) {
+                                $selectLogCols[] = 'u.Name as Approver_User_Name';
+                            }
+                        }
+
+                        $orderCol = in_array('Action_Date', $logCols, true) ? 'l.Action_Date' : (in_array('created_at', $logCols, true) ? 'l.created_at' : 'l.ID');
+                        $poApprovalLogs = $logQuery
+                            ->select($selectLogCols)
+                            ->orderBy($orderCol, 'asc')
+                            ->orderBy('l.ID', 'asc')
+                            ->get();
+                    }
+                }
+            } catch (\Throwable $e) {
+                \Illuminate\Support\Facades\Log::warning('Gagal memuat info approval di po-detail: ' . $e->getMessage());
+            }
+        @endphp
+
+        @if($poApprovalReq)
+            <div class="mt-4 pt-3 border-top">
+                {{-- 1. Kandidat Approver Posisi Ini --}}
+                <div class="mb-3">
+                    <div class="d-flex justify-content-between align-items-center mb-2">
+                        <span class="font-weight-bold text-dark" style="font-size: 12px;">
+                            <i class="fas fa-users mr-1 text-primary"></i>Kandidat Approver Posisi Ini
+                        </span>
+                        <span class="badge badge-light border text-muted">{{ $poCurrentCandidates->count() }} Kandidat</span>
+                    </div>
+                    <div class="table-responsive border rounded">
+                        <table class="table table-sm table-striped table-hover mb-0" style="font-size: 11px;">
+                            <thead class="thead-light">
+                                <tr>
+                                    <th>Nama Pegawai</th>
+                                    <th>Username</th>
+                                    <th>Posisi / Dept</th>
+                                    <th class="text-center">Tipe Kandidat</th>
+                                    <th class="text-center">Status</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                @forelse($poCurrentCandidates as $cand)
+                                    @php
+                                        $candName = $cand->User_Name ?? ($cand->Candidate_Name ?? ($cand->username ?? '-'));
+                                        $candUser = $cand->username ?? ($cand->Username ?? '-');
+                                        $candPos  = $cand->Position_Name ?? ($cand->Position_Code ?? '-');
+                                        $candDept = $cand->Department ?? '';
+                                        $candType = strtoupper((string) ($cand->Candidate_Type ?? 'HOLDER'));
+                                        $candStat = strtoupper((string) ($cand->Status ?? 'ACTIVE'));
+                                    @endphp
+                                    <tr>
+                                        <td class="font-weight-bold">{{ $candName }}</td>
+                                        <td><code>{{ $candUser }}</code></td>
+                                        <td>{{ $candPos }} @if($candDept) &bull; <span class="text-muted">{{ $candDept }}</span> @endif</td>
+                                        <td class="text-center"><span class="badge badge-info">{{ $candType }}</span></td>
+                                        <td class="text-center"><span class="badge badge-success">{{ $candStat }}</span></td>
+                                    </tr>
+                                @empty
+                                    <tr>
+                                        <td colspan="5" class="text-center text-muted py-2">Tidak ada kandidat aktif pada tahap ini.</td>
+                                    </tr>
+                                @endforelse
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+
+                {{-- 2. Jenjang Approval Lengkap --}}
+                <div class="mb-3">
+                    <div class="mb-2">
+                        <span class="font-weight-bold text-dark" style="font-size: 12px;">
+                            <i class="fas fa-sitemap mr-1 text-primary"></i>Jenjang Approval Lengkap (Termasuk Stage Dilewati / Mendatang)
+                        </span>
+                    </div>
+                    <div class="table-responsive border rounded">
+                        <table class="table table-sm table-bordered mb-0" style="font-size: 11px;">
+                            <thead class="thead-light">
+                                <tr>
+                                    <th style="width: 80px;">Stage</th>
+                                    <th>Jabatan / Posisi</th>
+                                    <th class="text-center" style="width: 135px;">Status</th>
+                                    <th>Eksekutor / Kandidat</th>
+                                    <th class="text-center" style="width: 145px;">Waktu</th>
+                                    <th>Keterangan / Alasan</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                @forelse($poApprovalTasks as $t)
+                                    @php
+                                        $tStatus = strtoupper((string) ($t->Status ?? 'PENDING'));
+                                        $tBadgeClass = 'badge-secondary';
+                                        $tStatusLabel = $tStatus;
+                                        if (in_array($tStatus, ['APPROVED', 'AUTO_APPROVED'], true)) {
+                                            $tBadgeClass = 'badge-success';
+                                            $tStatusLabel = 'Disetujui';
+                                        } elseif ($tStatus === 'PENDING') {
+                                            $tBadgeClass = 'badge-warning text-dark';
+                                            $tStatusLabel = 'Menunggu Approval';
+                                        } elseif (in_array($tStatus, ['REJECTED', 'RETURNED', 'CANCELLED'], true)) {
+                                            $tBadgeClass = 'badge-danger';
+                                            $tStatusLabel = $tStatus;
+                                        } elseif ($tStatus === 'WAITING') {
+                                            $tBadgeClass = 'badge-light border text-dark';
+                                            $tStatusLabel = 'Menunggu Giliran';
+                                        }
+
+                                        $posLabel = trim(($t->Position_Name ?? '') . ($t->Position_Code ? ' ' . $t->Position_Code : ''));
+                                        $executorLabel = $t->Acted_Name ?: ($t->Acted_Username ?: '-');
+                                        if (!in_array($tStatus, ['APPROVED', 'AUTO_APPROVED'], true) && $poCurrentCandidates->isNotEmpty() && $tStatus === 'PENDING') {
+                                            $executorLabel = 'Kandidat: ' . $poCurrentCandidates->pluck('User_Name')->filter()->implode(', ');
+                                        }
+                                    @endphp
+                                    <tr>
+                                        <td class="font-weight-bold">Stage {{ $t->Stage_Order }}</td>
+                                        <td>{{ $posLabel ?: '-' }}</td>
+                                        <td class="text-center"><span class="badge {{ $tBadgeClass }}">{{ $tStatusLabel }}</span></td>
+                                        <td>{{ $executorLabel ?: '-' }}</td>
+                                        <td class="text-center">{{ $t->Acted_At ?: '-' }}</td>
+                                        <td>{{ $t->Notes ?: '-' }}</td>
+                                    </tr>
+                                @empty
+                                    <tr>
+                                        <td colspan="6" class="text-center text-muted py-2">Belum ada jenjang approval tercatat.</td>
+                                    </tr>
+                                @endforelse
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+
+                {{-- 3. Riwayat Persetujuan (Audit Trail) --}}
+                <div>
+                    <div class="mb-2">
+                        <span class="font-weight-bold text-dark" style="font-size: 12px;">
+                            <i class="fas fa-history mr-1 text-primary"></i>Riwayat Persetujuan (Audit Trail)
+                        </span>
+                    </div>
+                    <div class="table-responsive border rounded">
+                        <table class="table table-sm table-striped mb-0" style="font-size: 11px;">
+                            <thead class="thead-light">
+                                <tr>
+                                    <th style="width: 145px;">Waktu</th>
+                                    <th>Oleh</th>
+                                    <th class="text-center" style="width: 125px;">Aksi</th>
+                                    <th style="width: 90px;">Stage</th>
+                                    <th>Catatan</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                @forelse($poApprovalLogs as $log)
+                                    @php
+                                        $actUpper = strtoupper((string) ($log->Action ?? ''));
+                                        $actBadge = 'badge-secondary';
+                                        if (in_array($actUpper, ['APPROVE', 'APPROVED', 'FINAL_APPROVED', 'FORCE_APPROVED'], true)) {
+                                            $actBadge = 'badge-success';
+                                        } elseif (in_array($actUpper, ['REJECT', 'REJECTED', 'RETURNED'], true)) {
+                                            $actBadge = 'badge-danger';
+                                        } elseif ($actUpper === 'SUBMITTED') {
+                                            $actBadge = 'badge-info';
+                                        } elseif (in_array($actUpper, ['TASK_CREATED', 'CREATED'], true)) {
+                                            $actBadge = 'badge-danger';
+                                        }
+
+                                        $byLabel = !empty($log->Is_System)
+                                            ? 'SYSTEM'
+                                            : strtoupper((string) ($log->Approver_User_Name ?: ($log->Approver_Username ?: ($log->Approver_Name ?? '-'))));
+                                        $noteLabel = $log->Notes ?? ($log->Note ?? '-');
+                                    @endphp
+                                    <tr>
+                                        <td class="text-muted">{{ $log->Action_Date ?? ($log->created_at ?? '-') }}</td>
+                                        <td class="font-weight-bold">{{ $byLabel ?: '-' }}</td>
+                                        <td class="text-center"><span class="badge {{ $actBadge }}">{{ $actUpper ?: '-' }}</span></td>
+                                        <td>Stage {{ $log->Stage_Order ?? '-' }}</td>
+                                        <td>{{ $noteLabel ?: '-' }}</td>
+                                    </tr>
+                                @empty
+                                    <tr>
+                                        <td colspan="5" class="text-center text-muted py-2">Belum ada riwayat persetujuan.</td>
+                                    </tr>
+                                @endforelse
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+        @endif
     </div>
 </div>
+
+
+
+
 
 <script>
 function reloadDetailAndGridPO(poNo) {
@@ -274,7 +651,6 @@ function simpanReceivePO(poNo) {
         }
     });
 }
-
 
 function validasiFotoBuktiPO(input) {
     if (!input.files || !input.files[0]) return;

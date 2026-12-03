@@ -48,6 +48,60 @@ class ItTicketService
         $this->assetTicketing = $assetTicketing;
     }
 
+    /**
+     * Pastikan user termasuk operator/tim IT atau Admin/HCGA/HRD, bukan user STAFF non-IT.
+     */
+    public function isItOperator($user): bool
+    {
+        if (!$user) {
+            return false;
+        }
+
+        $username = strtolower(trim((string) ($user->username ?? '')));
+        $privId = strtoupper(trim((string) ($user->Priv_ID ?? '')));
+        $dept = strtoupper(trim((string) ($user->Department ?? '')));
+
+        if ($username === 'admin' || in_array($privId, ['ADM', 'HCGA', 'HRD'], true)) {
+            return true;
+        }
+
+        if (method_exists($user, 'hasAnyRole') && $user->hasAnyRole(['ADM', 'HCGA', 'HRD'])) {
+            return true;
+        }
+
+        if ($dept === 'ICT') {
+            return true;
+        }
+
+        if (!empty($user->id)) {
+            $inItTeam = DB::table('ga_team_member as m')
+                ->join('ga_team as t', 't.ID', '=', 'm.Team_ID')
+                ->where('m.User_Id', (int) $user->id)
+                ->where('m.Status', 'ACTIVE')
+                ->where('t.Status', 'ACTIVE')
+                ->where(function ($q) {
+                    $q->where('t.Code', 'like', 'IT-%')->orWhere('t.Department', 'ICT');
+                })
+                ->exists();
+
+            if ($inItTeam) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    public function canEditIt($user): bool
+    {
+        return (bool) $user && can_menu('SI01158', 'edit') && $this->isItOperator($user);
+    }
+
+    public function canApproveIt($user): bool
+    {
+        return (bool) $user && can_menu('SI01158', 'approve') && $this->isItOperator($user);
+    }
+
     public function create(array $data, $user, array $files = [])
     {
         $workflowMode = strtoupper(trim((string) ($data['Workflow_Mode'] ?? TicketService::MODE_IT_SUPPORT)));
@@ -133,36 +187,60 @@ class ItTicketService
 
     public function syncApprovalStatus(int $approvalRequestId)
     {
-        $detail = DB::table('ga_ticket')->where('Dept_Approval_Request_ID', $approvalRequestId)->first();
-        if (!$detail) {
-            $mapTo = DB::table('approval_request')->where('ID', $approvalRequestId)->value('Map_To');
-            if ($mapTo) {
-                $detail = DB::table('ga_ticket')->where('Ticket_ID', (int) $mapTo)->first();
+        $postNotify = null;
+
+        $ticketId = DB::transaction(function () use ($approvalRequestId, &$postNotify) {
+            $detail = DB::table('ga_ticket')->where('Dept_Approval_Request_ID', $approvalRequestId)->lockForUpdate()->first();
+            if (!$detail) {
+                $mapTo = DB::table('approval_request')->where('ID', $approvalRequestId)->value('Map_To');
+                if ($mapTo) {
+                    $detail = DB::table('ga_ticket')->where('Ticket_ID', (int) $mapTo)->lockForUpdate()->first();
+                }
             }
-        }
-        if (!$detail || strtoupper((string) $detail->Domain_Type) !== TicketService::DOMAIN_IT) {
-            return null;
-        }
-        if ((int) $detail->Dept_Approval_Request_ID !== $approvalRequestId) {
-            return $this->tickets->find((int) $detail->Ticket_ID);
-        }
+            if (!$detail || strtoupper((string) $detail->Domain_Type) !== TicketService::DOMAIN_IT) {
+                return null;
+            }
+            if ((int) $detail->Dept_Approval_Request_ID !== $approvalRequestId) {
+                return (int) $detail->Ticket_ID;
+            }
 
-        $ticket = DB::table('ticket')->where('ID', (int) $detail->Ticket_ID)->first();
-        $request = DB::table('approval_request')->where('ID', $approvalRequestId)->first();
-        if (!$ticket || !$request) {
-            return null;
-        }
+            $ticket = DB::table('ticket')->where('ID', (int) $detail->Ticket_ID)->lockForUpdate()->first();
+            $request = DB::table('approval_request')->where('ID', $approvalRequestId)->first();
+            if (!$ticket || !$request) {
+                return null;
+            }
 
-        $currentStatus = strtoupper((string) $ticket->Ticket_Status);
-        if ($currentStatus !== TicketService::STATUS_WAITING_MANAGER_APPROVAL) {
-            return $this->tickets->find((int) $ticket->ID);
-        }
+            $currentStatus = strtoupper((string) $ticket->Ticket_Status);
+            if ($currentStatus !== TicketService::STATUS_WAITING_MANAGER_APPROVAL) {
+                return (int) $ticket->ID;
+            }
 
-        $reqStatus = strtoupper((string) $request->Status);
-        $now = Carbon::now();
+            $reqStatus = strtoupper((string) $request->Status);
+            $now = Carbon::now();
 
-        if ($reqStatus === 'APPROVED') {
-            DB::transaction(function () use ($ticket, $now) {
+            if ($reqStatus === 'APPROVED') {
+                // Guard self-approval bypass between creator and approver
+                if (!empty($ticket->Created_By)) {
+                    $creatorId = (int) (DB::table('users')->where('username', $ticket->Created_By)->value('id') ?: 0);
+                    if ($creatorId > 0) {
+                        $selfApprovedWithoutException = DB::table('approval_request_task')
+                            ->where('Request_ID', $approvalRequestId)
+                            ->where('Status', 'APPROVED')
+                            ->where('Acted_By', $creatorId)
+                            ->exists();
+                        if ($selfApprovedWithoutException) {
+                            $hasException = DB::table('approval_self_exception')
+                                ->where('Request_ID', $approvalRequestId)
+                                ->where('User_Id', $creatorId)
+                                ->whereNull('Revoked_At')
+                                ->exists();
+                            if (!$hasException) {
+                                throw new InvalidArgumentException('Self-approval oleh pembuat tiket tidak diizinkan.');
+                            }
+                        }
+                    }
+                }
+
                 DB::table('ticket')->where('ID', (int) $ticket->ID)->update([
                     'Ticket_Status' => TicketService::STATUS_OPEN,
                 ]);
@@ -193,25 +271,21 @@ class ItTicketService
                         true
                     );
                 }
-            });
 
-            $fresh = $this->tickets->find((int) $ticket->ID);
-            if ($fresh && !empty($fresh->Reporter_User_Id)) {
-                $this->notifications->notifyUser(
-                    (int) $fresh->Reporter_User_Id,
-                    'Pengajuan Perangkat IT disetujui: ' . $fresh->Ticket_No,
-                    'Pengajuan perangkat "' . $fresh->Ticket_Subject . '" telah disetujui Manager dan masuk antrean IT.',
-                    'it_ticket',
-                    ['Ticket_ID' => (int) $fresh->ID, 'Ticket_No' => $fresh->Ticket_No]
-                );
+                if (!empty($detail->Reporter_User_Id)) {
+                    $postNotify = [
+                        'user_id' => (int) $detail->Reporter_User_Id,
+                        'title'   => 'Pengajuan Perangkat IT disetujui: ' . $ticket->Ticket_No,
+                        'content' => 'Pengajuan perangkat "' . $ticket->Ticket_Subject . '" telah disetujui Manager dan masuk antrean IT.',
+                        'meta'    => ['Ticket_ID' => (int) $ticket->ID, 'Ticket_No' => $ticket->Ticket_No],
+                    ];
+                }
+
+                return (int) $ticket->ID;
             }
 
-            return $fresh;
-        }
-
-        if (in_array($reqStatus, ['REJECTED', 'RETURNED', 'CANCELLED'], true)) {
-            $reason = $this->latestApprovalNote($approvalRequestId) ?: 'Ditolak oleh Manager.';
-            DB::transaction(function () use ($ticket, $reason, $now) {
+            if (in_array($reqStatus, ['REJECTED', 'RETURNED', 'CANCELLED'], true)) {
+                $reason = $this->latestApprovalNote($approvalRequestId) ?: 'Ditolak oleh Manager.';
                 DB::table('ticket')->where('ID', (int) $ticket->ID)->update([
                     'Ticket_Status' => TicketService::STATUS_REJECTED,
                 ]);
@@ -228,23 +302,33 @@ class ItTicketService
                     'system',
                     $now
                 );
-            });
 
-            $fresh = $this->tickets->find((int) $ticket->ID);
-            if ($fresh && !empty($fresh->Reporter_User_Id)) {
-                $this->notifications->notifyUser(
-                    (int) $fresh->Reporter_User_Id,
-                    'Pengajuan Perangkat IT ditolak: ' . $fresh->Ticket_No,
-                    'Pengajuan perangkat "' . $fresh->Ticket_Subject . '" ditolak: ' . $reason,
-                    'it_ticket',
-                    ['Ticket_ID' => (int) $fresh->ID, 'Ticket_No' => $fresh->Ticket_No]
-                );
+                if (!empty($detail->Reporter_User_Id)) {
+                    $postNotify = [
+                        'user_id' => (int) $detail->Reporter_User_Id,
+                        'title'   => 'Pengajuan Perangkat IT ditolak: ' . $ticket->Ticket_No,
+                        'content' => 'Pengajuan perangkat "' . $ticket->Ticket_Subject . '" ditolak: ' . $reason,
+                        'meta'    => ['Ticket_ID' => (int) $ticket->ID, 'Ticket_No' => $ticket->Ticket_No],
+                    ];
+                }
+
+                return (int) $ticket->ID;
             }
 
-            return $fresh;
+            return (int) $ticket->ID;
+        });
+
+        if ($postNotify) {
+            $this->notifications->notifyUser(
+                $postNotify['user_id'],
+                $postNotify['title'],
+                $postNotify['content'],
+                'it_ticket',
+                $postNotify['meta']
+            );
         }
 
-        return $this->tickets->find((int) $ticket->ID);
+        return $ticketId ? $this->tickets->find((int) $ticketId) : null;
     }
 
     public function allowedTransitions(string $workflowMode, string $status): array
@@ -261,6 +345,7 @@ class ItTicketService
                 TicketService::STATUS_TESTING => [TicketService::STATUS_SYSTEM_NORMAL, TicketService::STATUS_RECOVERY],
                 TicketService::STATUS_SYSTEM_NORMAL => [TicketService::STATUS_CLOSED, TicketService::STATUS_REOPENED],
                 TicketService::STATUS_ON_HOLD => [TicketService::STATUS_VALIDATED, TicketService::STATUS_ROOT_CAUSE_ANALYSIS, TicketService::STATUS_RECOVERY, TicketService::STATUS_TESTING],
+                TicketService::STATUS_WAITING_SPARE_PART => [TicketService::STATUS_RECOVERY, TicketService::STATUS_TESTING, TicketService::STATUS_ON_HOLD],
                 TicketService::STATUS_CLOSED => [TicketService::STATUS_REOPENED],
                 TicketService::STATUS_REJECTED => [TicketService::STATUS_REOPENED],
                 TicketService::STATUS_REOPENED => [TicketService::STATUS_VALIDATED, TicketService::STATUS_ROOT_CAUSE_ANALYSIS, TicketService::STATUS_RECOVERY],
@@ -290,6 +375,7 @@ class ItTicketService
             TicketService::STATUS_TROUBLESHOOTING => [TicketService::STATUS_RESOLVED, TicketService::STATUS_ESCALATED, TicketService::STATUS_ON_HOLD],
             TicketService::STATUS_ESCALATED => [TicketService::STATUS_IN_PROGRESS, TicketService::STATUS_TROUBLESHOOTING, TicketService::STATUS_RESOLVED, TicketService::STATUS_ON_HOLD],
             TicketService::STATUS_ON_HOLD => [TicketService::STATUS_IN_PROGRESS, TicketService::STATUS_TROUBLESHOOTING, TicketService::STATUS_ESCALATED, TicketService::STATUS_RESOLVED],
+            TicketService::STATUS_WAITING_SPARE_PART => [TicketService::STATUS_IN_PROGRESS, TicketService::STATUS_TROUBLESHOOTING, TicketService::STATUS_RESOLVED, TicketService::STATUS_ON_HOLD],
             TicketService::STATUS_RESOLVED => [TicketService::STATUS_USER_CONFIRMED, TicketService::STATUS_CLOSED, TicketService::STATUS_REOPENED],
             TicketService::STATUS_USER_CONFIRMED => [TicketService::STATUS_CLOSED, TicketService::STATUS_REOPENED],
             TicketService::STATUS_CLOSED => [TicketService::STATUS_REOPENED],
@@ -478,17 +564,19 @@ class ItTicketService
             throw new InvalidArgumentException('Alasan / catatan eskalasi wajib diisi.');
         }
 
-        $ticket = $this->tickets->find($ticketId);
-        if (!$ticket || strtoupper((string) ($ticket->Domain_Type ?? '')) !== TicketService::DOMAIN_IT) {
-            throw new InvalidArgumentException('Tiket IT tidak ditemukan.');
-        }
-        if (in_array(strtoupper((string) $ticket->Ticket_Status), [TicketService::STATUS_CLOSED, TicketService::STATUS_REJECTED], true)) {
-            throw new InvalidArgumentException('Tiket yang sudah CLOSED/REJECTED tidak dapat dieskalasi.');
-        }
+        return DB::transaction(function () use ($ticketId, $data, $user, $escalationNote) {
+            $ticketRow = DB::table('ticket')->where('ID', $ticketId)->lockForUpdate()->first();
+            $detailRow = DB::table('ga_ticket')->where('Ticket_ID', $ticketId)->lockForUpdate()->first();
+            if (!$ticketRow || !$detailRow || strtoupper((string) ($detailRow->Domain_Type ?? '')) !== TicketService::DOMAIN_IT) {
+                throw new InvalidArgumentException('Tiket IT tidak ditemukan.');
+            }
+            if (in_array(strtoupper((string) $ticketRow->Ticket_Status), [TicketService::STATUS_CLOSED, TicketService::STATUS_REJECTED], true)) {
+                throw new InvalidArgumentException('Tiket yang sudah CLOSED/REJECTED tidak dapat dieskalasi.');
+            }
 
-        return DB::transaction(function () use ($ticketId, $ticket, $data, $user, $escalationNote) {
+            $ticket = $this->tickets->find($ticketId);
             $now = Carbon::now();
-            $from = strtoupper((string) $ticket->Ticket_Status);
+            $from = strtoupper((string) $ticketRow->Ticket_Status);
             $spawnedId = null;
             $spawnedNo = null;
 
@@ -535,24 +623,6 @@ class ItTicketService
 
     public function submitUserFeedback(int $ticketId, array $data, $user)
     {
-        $ticket = $this->tickets->find($ticketId);
-        if (!$ticket || strtoupper((string) ($ticket->Domain_Type ?? '')) !== TicketService::DOMAIN_IT) {
-            throw new InvalidArgumentException('Tiket IT tidak ditemukan.');
-        }
-
-        $status = strtoupper((string) $ticket->Ticket_Status);
-        if (!in_array($status, [TicketService::STATUS_RESOLVED, TicketService::STATUS_HANDOVER], true)) {
-            throw new InvalidArgumentException('Konfirmasi user hanya tersedia saat tiket berstatus RESOLVED atau HANDOVER.');
-        }
-
-        $isAdmin = strtoupper((string) ($user->Priv_ID ?? '')) === 'ADM'
-            || strtolower((string) ($user->username ?? '')) === 'admin';
-        $isReporter = ((int) ($ticket->Reporter_User_Id ?? 0) === (int) $user->id)
-            || ((string) ($ticket->Created_By ?? '') === (string) $user->username);
-        if (!$isReporter && !$isAdmin) {
-            throw new InvalidArgumentException('Hanya pelapor tiket (atau Admin) yang dapat memberikan konfirmasi & feedback.');
-        }
-
         $isResolved = filter_var($data['Is_Resolved'] ?? true, FILTER_VALIDATE_BOOLEAN);
         $feedback = trim((string) ($data['User_Feedback'] ?? ''));
         $rating = isset($data['User_Rating']) && $data['User_Rating'] !== '' ? (int) $data['User_Rating'] : null;
@@ -564,7 +634,26 @@ class ItTicketService
             throw new InvalidArgumentException('Catatan feedback wajib diisi jika masalah belum selesai.');
         }
 
-        return DB::transaction(function () use ($ticketId, $ticket, $status, $isResolved, $rating, $feedback, $user) {
+        return DB::transaction(function () use ($ticketId, $isResolved, $rating, $feedback, $user) {
+            $ticketRow = DB::table('ticket')->where('ID', $ticketId)->lockForUpdate()->first();
+            $detailRow = DB::table('ga_ticket')->where('Ticket_ID', $ticketId)->lockForUpdate()->first();
+            if (!$ticketRow || !$detailRow || strtoupper((string) ($detailRow->Domain_Type ?? '')) !== TicketService::DOMAIN_IT) {
+                throw new InvalidArgumentException('Tiket IT tidak ditemukan.');
+            }
+
+            $status = strtoupper((string) $ticketRow->Ticket_Status);
+            if (!in_array($status, [TicketService::STATUS_RESOLVED, TicketService::STATUS_HANDOVER], true)) {
+                throw new InvalidArgumentException('Konfirmasi user hanya tersedia saat tiket berstatus RESOLVED atau HANDOVER.');
+            }
+
+            $isAdmin = strtoupper((string) ($user->Priv_ID ?? '')) === 'ADM'
+                || strtolower((string) ($user->username ?? '')) === 'admin';
+            $isReporter = ((int) ($detailRow->Reporter_User_Id ?? 0) === (int) $user->id)
+                || ((string) ($ticketRow->Created_By ?? '') === (string) $user->username);
+            if (!$isReporter && !$isAdmin) {
+                throw new InvalidArgumentException('Hanya pelapor tiket (atau Admin) yang dapat memberikan konfirmasi & feedback.');
+            }
+
             $now = Carbon::now();
 
             if ($isResolved) {
@@ -631,43 +720,46 @@ class ItTicketService
 
     public function handoverDevice(int $ticketId, array $data, $user)
     {
-        $ticket = $this->tickets->find($ticketId);
-        if (!$ticket || strtoupper((string) ($ticket->Domain_Type ?? '')) !== TicketService::DOMAIN_IT) {
-            throw new InvalidArgumentException('Tiket IT tidak ditemukan.');
-        }
-        if (strtoupper((string) ($ticket->Workflow_Mode ?? '')) !== TicketService::MODE_IT_DEVICE_REQUEST) {
-            throw new InvalidArgumentException('Serah terima perangkat hanya untuk tiket Pengajuan Perangkat IT.');
-        }
-
         $action = strtolower(trim((string) ($data['action'] ?? 'handover')));
-        $assetNo = trim((string) ($data['Device_Asset_No'] ?? $ticket->Device_Asset_No ?? ''));
-        if ($assetNo === '') {
-            throw new InvalidArgumentException('Asset No perangkat dari master asset_list wajib dipilih.');
-        }
 
-        $asset = DB::table('asset_list')->where('Asset_No', $assetNo)->first();
-        if (!$asset) {
-            throw new InvalidArgumentException('Aset ' . $assetNo . ' tidak ditemukan di master asset_list.');
-        }
-        if (strtoupper((string) ($asset->Status ?? '')) === 'DISPOSED') {
-            throw new InvalidArgumentException('Aset ' . $assetNo . ' berstatus DISPOSED dan tidak dapat digunakan.');
-        }
-
-        $targetUserId = !empty($data['Device_Assigned_User_Id'])
-            ? (int) $data['Device_Assigned_User_Id']
-            : (int) ($ticket->Device_Assigned_User_Id ?: $ticket->Reporter_User_Id);
-        $targetUser = $targetUserId ? DB::table('users')->where('id', $targetUserId)->first() : null;
-        $recipientName = $targetUser ? ($targetUser->Name ?: $targetUser->username) : ($ticket->Reporter_Name ?: $ticket->Reporter);
-        $handoverNote = trim((string) ($data['Handover_Note'] ?? $data['note'] ?? ''));
-
-        $from = strtoupper((string) $ticket->Ticket_Status);
-        if ($action === 'assign') {
-            if (!in_array($from, [TicketService::STATUS_OPEN, TicketService::STATUS_DEVICE_PREPARATION, TicketService::STATUS_ON_HOLD, TicketService::STATUS_REOPENED], true)) {
-                throw new InvalidArgumentException('Tiket berstatus ' . $from . ' tidak dapat di-assign ke user.');
+        return DB::transaction(function () use ($ticketId, $data, $action, $user) {
+            $ticketRow = DB::table('ticket')->where('ID', $ticketId)->lockForUpdate()->first();
+            $detailRow = DB::table('ga_ticket')->where('Ticket_ID', $ticketId)->lockForUpdate()->first();
+            if (!$ticketRow || !$detailRow || strtoupper((string) ($detailRow->Domain_Type ?? '')) !== TicketService::DOMAIN_IT) {
+                throw new InvalidArgumentException('Tiket IT tidak ditemukan.');
+            }
+            if (strtoupper((string) ($detailRow->Workflow_Mode ?? '')) !== TicketService::MODE_IT_DEVICE_REQUEST) {
+                throw new InvalidArgumentException('Serah terima perangkat hanya untuk tiket Pengajuan Perangkat IT.');
             }
 
-            return DB::transaction(function () use ($ticketId, $from, $assetNo, $targetUserId, $recipientName, $handoverNote, $user) {
-                $now = Carbon::now();
+            $assetNo = trim((string) ($data['Device_Asset_No'] ?? $detailRow->Device_Asset_No ?? ''));
+            if ($assetNo === '') {
+                throw new InvalidArgumentException('Asset No perangkat dari master asset_list wajib dipilih.');
+            }
+
+            $asset = DB::table('asset_list')->where('Asset_No', $assetNo)->lockForUpdate()->first();
+            if (!$asset) {
+                throw new InvalidArgumentException('Aset ' . $assetNo . ' tidak ditemukan di master asset_list.');
+            }
+            if (strtoupper((string) ($asset->Status ?? '')) === 'DISPOSED') {
+                throw new InvalidArgumentException('Aset ' . $assetNo . ' berstatus DISPOSED dan tidak dapat digunakan.');
+            }
+
+            $targetUserId = !empty($data['Device_Assigned_User_Id'])
+                ? (int) $data['Device_Assigned_User_Id']
+                : (int) ($detailRow->Device_Assigned_User_Id ?: $detailRow->Reporter_User_Id);
+            $targetUser = $targetUserId ? DB::table('users')->where('id', $targetUserId)->first() : null;
+            $recipientName = $targetUser ? ($targetUser->Name ?: $targetUser->username) : ($detailRow->Reporter_Name ?: $ticketRow->Reporter);
+            $handoverNote = trim((string) ($data['Handover_Note'] ?? $data['note'] ?? ''));
+
+            $from = strtoupper((string) $ticketRow->Ticket_Status);
+            $now = Carbon::now();
+
+            if ($action === 'assign') {
+                if (!in_array($from, [TicketService::STATUS_OPEN, TicketService::STATUS_DEVICE_PREPARATION, TicketService::STATUS_ON_HOLD, TicketService::STATUS_REOPENED], true)) {
+                    throw new InvalidArgumentException('Tiket berstatus ' . $from . ' tidak dapat di-assign ke user.');
+                }
+
                 DB::table('ticket')->where('ID', $ticketId)->update([
                     'Ticket_Status' => TicketService::STATUS_ASSIGNED_TO_USER,
                 ]);
@@ -688,30 +780,27 @@ class ItTicketService
                 );
 
                 return $this->tickets->find($ticketId);
-            });
-        }
+            }
 
-        if (!in_array($from, [TicketService::STATUS_DEVICE_PREPARATION, TicketService::STATUS_ASSIGNED_TO_USER, TicketService::STATUS_OPEN], true)) {
-            throw new InvalidArgumentException('Serah terima hanya dapat dilakukan dari status OPEN / DEVICE_PREPARATION / ASSIGNED_TO_USER.');
-        }
+            if (!in_array($from, [TicketService::STATUS_DEVICE_PREPARATION, TicketService::STATUS_ASSIGNED_TO_USER, TicketService::STATUS_OPEN], true)) {
+                throw new InvalidArgumentException('Serah terima hanya dapat dilakukan dari status OPEN / DEVICE_PREPARATION / ASSIGNED_TO_USER.');
+            }
 
-        return DB::transaction(function () use ($ticketId, $ticket, $from, $assetNo, $targetUserId, $targetUser, $recipientName, $handoverNote, $user) {
-            $now = Carbon::now();
-            $noteFinal = $handoverNote !== '' ? $handoverNote : ('Serah terima perangkat IT melalui tiket ' . $ticket->Ticket_No);
+            $noteFinal = $handoverNote !== '' ? $handoverNote : ('Serah terima perangkat IT melalui tiket ' . $ticketRow->Ticket_No);
 
             $this->lifecycle->recordUserTransfer(
                 $assetNo,
                 null,
                 (string) $recipientName,
                 'IT_DEVICE_REQUEST',
-                (string) $ticket->Ticket_No,
+                (string) $ticketRow->Ticket_No,
                 (string) $user->username,
                 $noteFinal,
                 $now->toDateString()
             );
 
-            $newDept = $targetUser && !empty($targetUser->Department) ? $targetUser->Department : ($ticket->Ga_Department ?: $ticket->Department);
-            $newLoc = $targetUser && !empty($targetUser->Location) ? $targetUser->Location : $ticket->Location;
+            $newDept = $targetUser && !empty($targetUser->Department) ? $targetUser->Department : ($detailRow->Department ?: $ticketRow->Department);
+            $newLoc = $targetUser && !empty($targetUser->Location) ? $targetUser->Location : $ticketRow->Location;
             $this->lifecycle->updateLocation($assetNo, $newLoc, $newDept, null, (string) $user->username);
 
             DB::table('ticket')->where('ID', $ticketId)->update([
@@ -740,7 +829,7 @@ class ItTicketService
             if ($targetUserId) {
                 $this->notifications->notifyUser(
                     $targetUserId,
-                    'Serah Terima Perangkat IT: ' . $ticket->Ticket_No,
+                    'Serah Terima Perangkat IT: ' . $ticketRow->Ticket_No,
                     'Perangkat ' . $assetNo . ' telah diserahterimakan kepada Anda. Silakan konfirmasi pada detail tiket.',
                     'it_ticket',
                     ['Ticket_ID' => $ticketId, 'Asset_No' => $assetNo]
@@ -753,32 +842,52 @@ class ItTicketService
 
     public function escalateDeviceToPr(int $ticketId, array $data, $user): array
     {
-        $ticket = $this->tickets->find($ticketId);
-        if (!$ticket || strtoupper((string) ($ticket->Domain_Type ?? '')) !== TicketService::DOMAIN_IT) {
-            throw new InvalidArgumentException('Tiket IT tidak ditemukan.');
-        }
-        if (strtoupper((string) ($ticket->Workflow_Mode ?? '')) !== TicketService::MODE_IT_DEVICE_REQUEST) {
-            throw new InvalidArgumentException('Eskalasi PR hanya berlaku untuk tiket Pengajuan Perangkat IT.');
-        }
-        if (!empty($ticket->PR_No)) {
-            throw new InvalidArgumentException('Tiket ini sudah memiliki Purchase Request: ' . $ticket->PR_No);
-        }
+        return DB::transaction(function () use ($ticketId, $data, $user) {
+            $ticketRow = DB::table('ticket')->where('ID', $ticketId)->lockForUpdate()->first();
+            $detailRow = DB::table('ga_ticket')->where('Ticket_ID', $ticketId)->lockForUpdate()->first();
+            if (!$ticketRow || !$detailRow || strtoupper((string) ($detailRow->Domain_Type ?? '')) !== TicketService::DOMAIN_IT) {
+                throw new InvalidArgumentException('Tiket IT tidak ditemukan.');
+            }
+            if (strtoupper((string) ($detailRow->Workflow_Mode ?? '')) !== TicketService::MODE_IT_DEVICE_REQUEST) {
+                throw new InvalidArgumentException('Eskalasi PR hanya berlaku untuk tiket Pengajuan Perangkat IT.');
+            }
+            if (!empty($detailRow->PR_No)) {
+                throw new InvalidArgumentException('Tiket ini sudah memiliki Purchase Request: ' . $detailRow->PR_No);
+            }
 
-        $itemName = trim((string) ($data['Item_Name'] ?? $ticket->Ticket_Subject));
-        $pr = $this->assetTicketing->createProcurementRequest([
-            'Asset_Request_Type' => 'NEW',
-            'Item_Name'          => $itemName,
-            'Qty'                => max(1, (float) ($data['Qty'] ?? 1)),
-            'Est_Price'          => max(0, (float) ($data['Est_Price'] ?? 0)),
-            'Unit'               => trim((string) ($data['Unit'] ?? 'UNIT')),
-            'Location'           => (string) ($ticket->Location ?: $user->Location ?: 'GEU-HO'),
-            'Specification'      => (string) ($ticket->Device_Spec ?: $ticket->Ga_Description ?: ''),
-            'Remark'             => 'Pengadaan perangkat IT dari Tiket ' . $ticket->Ticket_No . ': ' . $itemName,
-        ], $user);
+            $itemName = trim((string) ($data['Item_Name'] ?? $ticketRow->Ticket_Subject));
+            $location = (string) ($detailRow->Location ?: $ticketRow->Location ?: ($user->Location ?? 'GEU-HO'));
 
-        $now = Carbon::now();
-        $from = strtoupper((string) $ticket->Ticket_Status);
-        DB::transaction(function () use ($ticketId, $from, $pr, $user, $now) {
+            if (!empty($data['Check_Supplies']) && empty($data['Force_PR'])) {
+                $availableCount = DB::table('supplies')
+                    ->where('Qty', '>', 0)
+                    ->where('Location', $location)
+                    ->where(function ($q) use ($itemName) {
+                        $q->where('Product_Description', 'like', '%' . $itemName . '%')
+                            ->orWhere('Product_Code', $itemName);
+                    })
+                    ->count();
+                if ($availableCount > 0) {
+                    throw new InvalidArgumentException('Stok tersedia di gudang supplies (' . $availableCount . ' item cocok). Gunakan stok gudang atau kirim Force_PR=1.');
+                }
+            }
+
+            $pr = $this->assetTicketing->createProcurementRequest([
+                'Category'           => strtoupper(trim((string) ($data['Category'] ?? 'ASSET'))),
+                'Supplies_Type'      => strtoupper(trim((string) ($data['Supplies_Type'] ?? 'ASSET'))),
+                'Asset_Request_Type' => 'NEW',
+                'Item_Name'          => $itemName,
+                'Qty'                => max(1, (float) ($data['Qty'] ?? 1)),
+                'Est_Price'          => max(0, (float) ($data['Est_Price'] ?? 0)),
+                'Unit'               => trim((string) ($data['Unit'] ?? 'UNIT')),
+                'Location'           => $location,
+                'Reference'          => (string) $ticketRow->Ticket_No,
+                'Specification'      => (string) ($detailRow->Device_Spec ?: $detailRow->Description ?: ''),
+                'Remark'             => 'Pengadaan perangkat IT dari Tiket ' . $ticketRow->Ticket_No . ': ' . $itemName,
+            ], $user);
+
+            $now = Carbon::now();
+            $from = strtoupper((string) $ticketRow->Ticket_Status);
             DB::table('ticket')->where('ID', $ticketId)->update([
                 'Ticket_Status' => TicketService::STATUS_ON_HOLD,
             ]);
@@ -796,9 +905,9 @@ class ItTicketService
                 (string) $user->username,
                 $now
             );
-        });
 
-        return $pr;
+            return $pr;
+        });
     }
 
     public function searchKnowledgeBase(string $keyword = '', int $limit = 30)
@@ -875,6 +984,9 @@ class ItTicketService
             'closed_count'            => 0,
             'preventive_count'        => 0,
             'corrective_count'        => 0,
+            'pm_due_count'            => 0,
+            'wo_waiting_spare_part'   => 0,
+            'wo_waiting_verification' => 0,
         ];
 
         $closedSet = [TicketService::STATUS_CLOSED, TicketService::STATUS_REJECTED];
@@ -924,6 +1036,33 @@ class ItTicketService
             }
         }
 
+        if (\Illuminate\Support\Facades\Schema::hasTable('it_maintenance_plan')) {
+            $today = Carbon::today()->toDateString();
+            $pmQuery = DB::table('it_maintenance_plan')
+                ->where('Is_Active', 1)
+                ->whereNotNull('Next_Due_Date')
+                ->whereRaw('DATE_SUB(Next_Due_Date, INTERVAL COALESCE(Lead_Days, 7) DAY) <= ?', [$today]);
+            if (!empty($filters['location'])) {
+                $pmQuery->where('Location', $filters['location']);
+            }
+            if (!empty($filters['company_id'])) {
+                $pmQuery->where('Company_ID', $filters['company_id']);
+            }
+            $summary['pm_due_count'] = $pmQuery->count();
+        }
+
+        if (\Illuminate\Support\Facades\Schema::hasColumn('ga_work_order', 'Domain_Type')) {
+            $woBase = DB::table('ga_work_order')->where('Domain_Type', TicketService::DOMAIN_IT);
+            if (!empty($filters['location'])) {
+                $woBase->where('Location', $filters['location']);
+            }
+            if (!empty($filters['company_id'])) {
+                $woBase->where('Company_ID', $filters['company_id']);
+            }
+            $summary['wo_waiting_spare_part'] = (clone $woBase)->where('Status', 'WAITING_SPARE_PART')->count();
+            $summary['wo_waiting_verification'] = (clone $woBase)->where('Status', 'WAITING_VERIFICATION')->count();
+        }
+
         return $summary;
     }
 
@@ -964,7 +1103,7 @@ class ItTicketService
 
     protected function submitDeviceRequestApproval(int $ticketId, $ticket, $user): void
     {
-        $requesterId = (int) ($ticket->Reporter_User_Id ?: $user->id);
+        $requesterId = (int) $user->id;
         $context = [
             'Request_Type' => 'IT_DEVICE_REQUEST',
             'Location'     => trim((string) ($ticket->Location ?: $user->Location ?: 'GEU-HO')),

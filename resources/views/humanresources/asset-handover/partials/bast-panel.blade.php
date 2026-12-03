@@ -11,7 +11,7 @@
     <div class="card-header bg-light d-flex flex-wrap justify-content-between align-items-center gap-2 py-2">
         <div class="d-flex align-items-center gap-2 flex-wrap">
             <i class="fa fa-file-pdf text-danger"></i>
-            <span class="fw-bold small text-dark">{{ $docLabel }} (Sistem mPDF)</span>
+            <span class="fw-bold small text-dark">{{ $docLabel }}</span>
             <span class="badge {{ count($docsList) > 0 ? 'bg-info text-white' : 'bg-secondary text-white' }}" id="{{ $panelId }}_countBadge">
                 {{ count($docsList) > 0 ? (count($docsList) . ' Lampiran Fisik') : '0 Lampiran Opsional' }}
             </span>
@@ -28,7 +28,7 @@
     <div class="card-body p-3">
         <div class="alert alert-light border py-2 px-3 small text-muted mb-3">
             <i class="fa fa-info-circle text-primary me-1"></i>
-            Dokumen <strong>{{ $docLabel }}</strong> dihasilkan otomatis oleh sistem (mPDF + QR Verifikasi). Unggah lampiran di bawah bersifat <strong>opsional</strong> untuk foto kondisi fisik atau dokumen pendukung tambahan.
+            Dokumen <strong>{{ $docLabel }}</strong> dihasilkan otomatis oleh sistem (QR Verifikasi). Unggah lampiran di bawah bersifat <strong>opsional</strong> untuk foto kondisi fisik atau dokumen pendukung tambahan.
         </div>
 
         @if($allowUpload)

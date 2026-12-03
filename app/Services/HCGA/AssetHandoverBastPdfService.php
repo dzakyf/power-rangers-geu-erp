@@ -74,30 +74,33 @@ class AssetHandoverBastPdfService
             $itemsQuery->select('d.*');
         }
         $items = $itemsQuery->where('d.Handover_No', $handoverNo)->orderBy('d.ID', 'ASC')->get();
+        $returnItems = $items->filter(function ($it) {
+            return in_array(strtoupper((string) ($it->Status ?? '')), ['RETURN_PENDING', 'RETURNED'], true);
+        })->values();
 
-        $reqId = $type === self::DOC_TYPE_RETURN
-            ? (int) ($handover->Return_Approval_Request_ID ?? 0)
-            : (int) ($handover->Approval_Request_ID ?? 0);
+        $workflow = app(ApprovalWorkflowService::class);
+        $handoverReqId = (int) ($handover->Approval_Request_ID ?? 0);
+        $returnReqId   = (int) ($handover->Return_Approval_Request_ID ?? 0);
 
-        $approvalReq = null;
-        $approvalTrail = [];
-        if ($reqId > 0) {
-            $workflow = app(ApprovalWorkflowService::class);
-            $approvalReq = $workflow->getRequest($reqId);
-            $approvalTrail = $workflow->buildApprovalTrail($reqId);
-        }
+        $handoverApprovalReq   = $handoverReqId > 0 ? $workflow->getRequest($handoverReqId) : null;
+        $handoverApprovalTrail = $handoverReqId > 0 ? $workflow->buildApprovalTrail($handoverReqId) : [];
 
-        $statusUpper = strtoupper((string) ($handover->Status ?? 'CREATED'));
-        $reqStatusUpper = $approvalReq ? strtoupper((string) $approvalReq->Status) : '';
+        $returnApprovalReq   = $returnReqId > 0 ? $workflow->getRequest($returnReqId) : null;
+        $returnApprovalTrail = $returnReqId > 0 ? $workflow->buildApprovalTrail($returnReqId) : [];
 
-        if ($type === self::DOC_TYPE_RETURN) {
-            $hasReturnedDtl = $items->contains(function ($it) {
-                return strtoupper((string) ($it->Status ?? '')) === 'RETURNED';
-            });
-            $isOfficial = ($statusUpper === 'RETURNED') || ($reqStatusUpper === 'APPROVED') || $hasReturnedDtl;
-        } else {
-            $isOfficial = in_array($statusUpper, ['APPROVED', 'RETURNED'], true) || ($reqStatusUpper === 'APPROVED');
-        }
+        $approvalReq   = $type === self::DOC_TYPE_RETURN ? $returnApprovalReq : $handoverApprovalReq;
+        $approvalTrail = $type === self::DOC_TYPE_RETURN ? $returnApprovalTrail : $handoverApprovalTrail;
+
+        $statusUpper     = strtoupper((string) ($handover->Status ?? 'CREATED'));
+        $hoReqStatus     = $handoverApprovalReq ? strtoupper((string) $handoverApprovalReq->Status) : '';
+        $retReqStatus    = $returnApprovalReq ? strtoupper((string) $returnApprovalReq->Status) : '';
+        $hasReturnedDtl  = $items->contains(function ($it) {
+            return strtoupper((string) ($it->Status ?? '')) === 'RETURNED';
+        });
+
+        $isHandoverOfficial = in_array($statusUpper, ['APPROVED', 'RETURNED'], true) || ($hoReqStatus === 'APPROVED');
+        $isReturnOfficial   = ($statusUpper === 'RETURNED') || ($retReqStatus === 'APPROVED') || $hasReturnedDtl;
+        $isOfficial         = $type === self::DOC_TYPE_RETURN ? $isReturnOfficial : $isHandoverOfficial;
 
         $niks = array_values(array_unique(array_filter([
             trim((string) ($handover->User_NIK ?? '')),
@@ -117,22 +120,71 @@ class AssetHandoverBastPdfService
         }
 
         $verifyUrl = $this->buildVerificationUrl($handoverNo, $type);
-        $qrSvg = (string) QrCode::format('svg')->size(110)->margin(1)->generate($verifyUrl);
-        $qrBase64 = 'data:image/svg+xml;base64,' . base64_encode($qrSvg);
+        $qrBase64  = $this->generateQrDataUri($verifyUrl);
+        $logoSrc   = $this->flattenLogoDataUri(public_path('assets/images/large-logo.png')) ?? '';
 
         return [
-            'handover'      => $handover,
-            'docType'       => $type,
-            'bastNo'        => $this->buildBastNumber($handoverNo, $type),
-            'items'         => $items,
-            'approvalReq'   => $approvalReq,
-            'approvalTrail' => $approvalTrail,
-            'isOfficial'    => $isOfficial,
-            'employees'     => $employees,
-            'verifyUrl'     => $verifyUrl,
-            'qrBase64'      => $qrBase64,
-            'generatedAt'   => now()->format('d M Y H:i:s'),
+            'handover'              => $handover,
+            'docType'               => $type,
+            'bastNo'                => $this->buildBastNumber($handoverNo, $type),
+            'items'                 => $items,
+            'returnItems'           => $returnItems,
+            'hasReturnItems'        => $returnItems->isNotEmpty(),
+            'approvalReq'           => $approvalReq,
+            'approvalTrail'         => $approvalTrail,
+            'handoverApprovalTrail' => $handoverApprovalTrail,
+            'returnApprovalTrail'   => $returnApprovalTrail,
+            'isOfficial'            => $isOfficial,
+            'isHandoverOfficial'    => $isHandoverOfficial,
+            'isReturnOfficial'      => $isReturnOfficial,
+            'employees'             => $employees,
+            'logoSrc'               => $logoSrc,
+            'verifyUrl'             => $verifyUrl,
+            'qrBase64'              => $qrBase64,
+            'generatedAt'           => now()->format('d M Y H:i:s'),
         ];
+    }
+
+    /**
+     * Ubah logo menjadi PNG opaque berlatar putih (data URI) agar transparansi tidak menghitam di mPDF.
+     */
+    protected function flattenLogoDataUri(string $path, int $scale = 2): ?string
+    {
+        if (!is_file($path)) {
+            return null;
+        }
+
+        if (function_exists('imagecreatefromstring')) {
+            $src = @imagecreatefromstring((string) file_get_contents($path));
+            if ($src) {
+                $w = imagesx($src);
+                $h = imagesy($src);
+                $dst = imagecreatetruecolor($w * $scale, $h * $scale);
+                imagefill($dst, 0, 0, imagecolorallocate($dst, 255, 255, 255));
+                imagecopyresampled($dst, $src, 0, 0, 0, 0, $w * $scale, $h * $scale, $w, $h);
+                ob_start();
+                imagepng($dst);
+                $png = ob_get_clean();
+                imagedestroy($src);
+                imagedestroy($dst);
+
+                if ($png !== false && $png !== '') {
+                    return 'data:image/png;base64,' . base64_encode($png);
+                }
+            }
+        }
+
+        $ext = strtolower(pathinfo($path, PATHINFO_EXTENSION)) ?: 'png';
+
+        return 'data:image/' . $ext . ';base64,' . base64_encode((string) file_get_contents($path));
+    }
+
+    protected function generateQrDataUri(string $verifyUrl): string
+    {
+        $qrSvg = (string) QrCode::format('svg')->size(110)->margin(1)->generate($verifyUrl);
+        $qrSvg = preg_replace('/<\?xml[^\?]*\?>\s*/i', '', $qrSvg);
+
+        return 'data:image/svg+xml;base64,' . base64_encode((string) $qrSvg);
     }
 
     public function ensureMpdfTempDir(): string
@@ -164,10 +216,10 @@ class AssetHandoverBastPdfService
             'mode'          => 'utf-8',
             'format'        => 'A4',
             'orientation'   => 'P',
-            'margin_left'   => 12,
-            'margin_right'  => 12,
-            'margin_top'    => 12,
-            'margin_bottom' => 14,
+            'margin_left'   => 10,
+            'margin_right'  => 10,
+            'margin_top'    => 10,
+            'margin_bottom' => 10,
             'tempDir'       => $tempDir,
         ]);
 

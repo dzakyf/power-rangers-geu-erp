@@ -878,7 +878,7 @@ public function cancelPR(Request $request)
                 'RFQ_Date'     => $rfq->RFQ_Date,
                 'Supplier_ID'  => $rfq->Supplier_ID,
                 'Company_Name' => $supplier->Company_Name ?? $rfq->Supplier_ID,
-                'Status'       => $rfq->Status ?? 'SENT'
+                'Status'       => $rfq->Status ?? 'DRAFT'
             ];
             $existingSupplierIds[] = $rfq->Supplier_ID;
         }
@@ -919,7 +919,7 @@ public function cancelPR(Request $request)
         'PR_No'        => $prNo,
         'Supplier_ID'  => $supplierId,
         'RFQ_Date'     => $rfqDate,
-        'Status'       => 'SENT',
+        'Status'       => 'DRAFT',
         'Created_By'   => $username,
     ]);
 
@@ -1804,6 +1804,160 @@ public function updateRFQData(Request $request)
         ]);
     }
 
+public function cancelQuotation(Request $request)
+{
+    $request->validate([
+        'qtn_no' => 'nullable|string',
+        'rfq_no' => 'nullable|string',
+        'reason' => 'nullable|string|max:500',
+    ]);
+
+    $qtnNo    = trim((string) ($request->input('qtn_no') ?: $request->input('rfq_no')));
+    $reason   = trim((string) ($request->input('reason') ?? 'Dikembalikan ke DRAFT dari menu Quotation'));
+    $username = session('username') ?? (auth()->user()->Username ?? auth()->user()->username ?? auth()->user()->name ?? 'admin');
+
+    if ($qtnNo === '') {
+        return response()->json([
+            'status'  => 'error',
+            'message' => 'Nomor QTN wajib dipilih.'
+        ], 422);
+    }
+
+    DB::beginTransaction();
+    try {
+        $rfq = DB::table('rfq')->where('RFQ_No', $qtnNo)->lockForUpdate()->first();
+        if (!$rfq) {
+            DB::rollBack();
+            return response()->json([
+                'status'  => 'error',
+                'message' => "Data {$qtnNo} tidak ditemukan."
+            ], 404);
+        }
+
+        $currentStatus = strtoupper(trim((string) ($rfq->Status ?? '')));
+        if ($currentStatus === 'DRAFT') {
+            DB::rollBack();
+            return response()->json([
+                'status'  => 'error',
+                'message' => "{$qtnNo} sudah berstatus DRAFT dan ada di menu RFQ."
+            ], 400);
+        }
+
+        if ($currentStatus === 'AWARDED') {
+            DB::rollBack();
+            return response()->json([
+                'status'  => 'error',
+                'message' => "{$qtnNo} sudah berstatus AWARDED dan tidak dapat dikembalikan ke DRAFT."
+            ], 422);
+        }
+
+        $prNo = trim((string) ($rfq->PR_No ?? ''));
+        if ($prNo !== '' && Schema::hasTable('purchase_order')) {
+            $poQuery = DB::table('purchase_order');
+
+            if (Schema::hasColumn('purchase_order', 'PR_No')) {
+                $poQuery->where('PR_No', $prNo);
+            }
+
+            $supplierCol = Schema::hasColumn('purchase_order', 'Supplier')
+                ? 'Supplier'
+                : (Schema::hasColumn('purchase_order', 'Supplier_ID')
+                    ? 'Supplier_ID'
+                    : (Schema::hasColumn('purchase_order', 'Vendor_ID') ? 'Vendor_ID' : null));
+
+            if ($supplierCol && !empty($rfq->Supplier_ID)) {
+                $poQuery->where($supplierCol, $rfq->Supplier_ID);
+            }
+
+            if (Schema::hasColumn('purchase_order', 'Status')) {
+                $poQuery->whereNotIn(DB::raw("UPPER(TRIM(COALESCE(Status, '')))"), ['CANCELLED', 'CANCELED', 'REJECTED']);
+            }
+
+            if ($poQuery->exists()) {
+                DB::rollBack();
+                return response()->json([
+                    'status'  => 'error',
+                    'message' => "{$qtnNo} tidak dapat dikembalikan ke DRAFT karena sudah memiliki Purchase Order aktif."
+                ], 422);
+            }
+        }
+
+        $noteEntry = "[BACK TO DRAFT by {$username} (" . date('d-m-Y H:i') . ")] {$reason}";
+        $rfqUpdate = ['Status' => 'DRAFT'];
+
+        if (Schema::hasColumn('rfq', 'Remarks')) {
+            $rfqUpdate['Remarks'] = trim((string) ($rfq->Remarks ?? '')) !== ''
+                ? ($rfq->Remarks . ' | ' . $noteEntry)
+                : $noteEntry;
+        } elseif (Schema::hasColumn('rfq', 'Note')) {
+            $rfqUpdate['Note'] = trim((string) ($rfq->Note ?? '')) !== ''
+                ? ($rfq->Note . ' | ' . $noteEntry)
+                : $noteEntry;
+        }
+
+        if (Schema::hasColumn('rfq', 'Updated_By')) {
+            $rfqUpdate['Updated_By'] = $username;
+        }
+
+        DB::table('rfq')->where('RFQ_No', $qtnNo)->update($rfqUpdate);
+
+        if ($prNo !== '' && Schema::hasTable('purchase_request') && Schema::hasColumn('purchase_request', 'PR_No')) {
+            $pr = DB::table('purchase_request')->where('PR_No', $prNo)->first();
+            if ($pr) {
+                $activeSentOrResponded = DB::table('rfq')
+                    ->where('PR_No', $prNo)
+                    ->whereNotIn(DB::raw("UPPER(TRIM(COALESCE(Status, '')))"), ['DRAFT', 'CANCELLED', 'CANCELED'])
+                    ->get();
+
+                $hasResponded = $activeSentOrResponded->contains(function ($r) {
+                    return strtoupper(trim((string) ($r->Status ?? ''))) === 'RESPONDED';
+                });
+
+                $prUpdate = [];
+                if ($activeSentOrResponded->isEmpty()) {
+                    if (Schema::hasColumn('purchase_request', 'RFQ_No')) {
+                        $prUpdate['RFQ_No'] = null;
+                    }
+                    if (Schema::hasColumn('purchase_request', 'Status') && strtoupper(trim((string) ($pr->Status ?? ''))) === 'PO_CREATED') {
+                        $prUpdate['Status'] = 'APPROVED';
+                    }
+                    if (Schema::hasColumn('purchase_request', 'Processing_Status')) {
+                        $prUpdate['Processing_Status'] = 'APPROVED';
+                    }
+                } else {
+                    if (Schema::hasColumn('purchase_request', 'RFQ_No')) {
+                        $prUpdate['RFQ_No'] = $activeSentOrResponded->pluck('RFQ_No')->implode(', ');
+                    }
+                    if (Schema::hasColumn('purchase_request', 'Processing_Status')) {
+                        $prUpdate['Processing_Status'] = $hasResponded ? 'QUOTATION_RECEIVED' : 'WAITING_RFQ';
+                    }
+                }
+
+                if (!empty($prUpdate)) {
+                    DB::table('purchase_request')->where('PR_No', $prNo)->update($prUpdate);
+                }
+            }
+        }
+
+        DB::commit();
+
+        return response()->json([
+            'status'  => 'success',
+            'message' => "{$qtnNo} berhasil diubah menjadi DRAFT dan dikembalikan ke menu Request For Quotation (RFQ)!"
+        ]);
+    } catch (\Throwable $e) {
+        DB::rollBack();
+        return response()->json([
+            'status'  => 'error',
+            'message' => 'Gagal mengembalikan ke DRAFT: ' . $e->getMessage()
+        ], 500);
+    }
+}
+
+
+
+
+
     // Menampilkan Halaman Matriks Perbandingan Penawaran (Vendor Comparison Matrix)
     // public function vendorComparisonMatrix(Request $request) {
     //     $prNo = $request->query('pr_no');
@@ -2444,6 +2598,191 @@ public function detailPO(Request $request)
             ->header('Content-Type', 'application/pdf')
             ->header('Content-Disposition', 'inline; filename="' . $safeFilename . '"');
     }
+
+
+
+    // // Generate Split PO (1 PR menjadi Banyak PO berdasarkan item yang diceklis per vendor)
+    // public function generateSplitPO(Request $request)
+    // {
+    //     $prNo         = $request->input('pr_no');
+    //     $rfqNo        = $request->input('rfq_no');
+    //     $supplierId   = $request->input('supplier_id');
+    //     $productCodes = $request->input('product_codes', []); // Array Product_Code yang dicentang
+
+    //     if (empty($productCodes) || !is_array($productCodes)) {
+    //         return response()->json([
+    //             'status'  => 'error',
+    //             'message' => 'Silakan centang minimal 1 item produk untuk vendor ini!'
+    //         ], 422);
+    //     }
+
+    //     DB::beginTransaction();
+    //     try {
+    //         $pr = DB::table('purchase_request')->where('PR_No', $prNo)->first();
+    //         $rfqQuery = DB::table('rfq')->where('PR_No', $prNo)->where('Supplier_ID', $supplierId);
+    //         if (!empty($rfqNo)) {
+    //             $rfqQuery->where('RFQ_No', $rfqNo);
+    //         }
+    //         $rfq = $rfqQuery->first();
+
+    //         if (!$pr || !$rfq) {
+    //             return response()->json(['status' => 'error', 'message' => 'Data PR atau RFQ Vendor tidak ditemukan.'], 404);
+    //         }
+
+    //         // Cek apakah ada item yang dicentang ternyata sudah dibuatkan PO AKTIF (abaikan PO yang CANCELLED)
+    //         $alreadyOrdered = DB::table('purchase_order_dtl as pod')
+    //             ->join('purchase_order as po', 'pod.PO_No', '=', 'po.PO_No')
+    //             ->where('pod.PR_No', $prNo)
+    //             ->where('po.Status', '!=', 'CANCELLED')
+    //             ->whereIn('pod.Product_Code', $productCodes)
+    //             ->pluck('pod.Product_Code')
+    //             ->toArray();
+
+    //         if (!empty($alreadyOrdered)) {
+    //             return response()->json([
+    //                 'status'  => 'error',
+    //                 'message' => 'Item berikut sudah pernah diterbitkan PO aktifnya: ' . implode(', ', $alreadyOrdered)
+    //             ], 400);
+    //         }
+
+    //         $supplier = DB::table('supplier')->where('Supplier_ID', $supplierId)->first();
+
+    //         // Ambil detail penawaran hanya untuk item yang dicentang
+    //         $selectedItems = DB::table('rfq_dtl')
+    //             ->where('RFQ_No', $rfq->RFQ_No)
+    //             ->whereIn('Product_Code', $productCodes)
+    //             ->get();
+
+    //         if ($selectedItems->isEmpty()) {
+    //             return response()->json(['status' => 'error', 'message' => 'Rincian harga item tidak ditemukan.'], 404);
+    //         }
+
+    //         // Hitung Subtotal, PPN, dan Grand Total khusus item yang dicentang
+    //         $subtotal = 0;
+    //         foreach ($selectedItems as $item) {
+    //             $unitPrice = $item->Quoted_Price ?? $item->Price ?? 0;
+    //             $lineTotal = ($item->Total_Price > 0) ? $item->Total_Price : ($item->Qty * $unitPrice);
+    //             $subtotal += $lineTotal;
+    //         }
+
+    //         $taxPercent  = floatval($rfq->Tax_Percent ?? 11);
+    //         $ppnAmount   = $subtotal * ($taxPercent / 100);
+    //         // Ongkir diambil penuh hanya jika belum pernah dibebankan pada PO vendor ini di PR yang sama
+    //         $hasPreviousPoSameVendor = DB::table('purchase_order')
+    //             ->where('PR_No', $prNo)
+    //             ->where('Supplier', $supplierId)
+    //             ->exists();
+    //         $deliveryFee = $hasPreviousPoSameVendor ? 0 : floatval($rfq->Shipping_Cost ?? 0);
+    //         $grandTotal  = $subtotal + $ppnAmount + $deliveryFee;
+
+    //         // Generate Nomor PO Otomatis (Format: PO/GEU/YYYYMM-XXXX)
+    //         $prefix = 'PO/GEU/' . date('Ym') . '-';
+    //         $lastPo = DB::table('purchase_order')
+    //             ->where('PO_No', 'like', $prefix . '%')
+    //             ->orderBy('ID', 'desc')
+    //             ->first();
+    //         $nextNum = $lastPo ? ((int) substr($lastPo->PO_No, -4)) + 1 : 1;
+    //         $poNo    = $prefix . str_pad($nextNum, 4, '0', STR_PAD_LEFT);
+
+    //         $username = session('username') ?? (auth()->user()->Username ?? auth()->user()->name ?? 'admin');
+
+    //         $remarkInfo = 'Split PO | Ref RFQ: ' . $rfq->RFQ_No;
+    //         if (!empty($rfq->Quotation_No)) {
+    //             $remarkInfo .= ' | Ref QTN: ' . $rfq->Quotation_No;
+    //         }
+
+    //         // 1. Insert Header PO
+    //         DB::table('purchase_order')->insert([
+    //             'Location'              => $pr->Location ?? 'HO',
+    //             'Process_By'            => $username,
+    //             'Purchase_Type'         => $pr->Purchase_Type ?? null,
+    //             'Purchase_Category'     => $pr->Category ?? null,
+    //             'Purchase_Sub_Category' => $pr->Sub_Category ?? null,
+    //             'PR_No'                 => $pr->PR_No,
+    //             'PO_No'                 => $poNo,
+    //             'PO_Date'               => date('Y-m-d'),
+    //             'PO_Dest'               => $pr->Location ?? null,
+    //             'Department'            => $pr->Department,
+    //             'PIC_Address'           => $pr->PIC_Address ?? null,
+    //             'PIC_Phone'             => $pr->PIC_Phone ?? null,
+    //             'PIC'                   => $pr->PIC ?? null,
+    //             'Supplier'              => $supplierId,
+    //             'Supplier_PIC'          => $supplier->Contact_Person ?? null,
+    //             'Term_Payment'          => $rfq->Payment_Terms ?? 'NET 30',
+    //             'Pay_Term'              => $rfq->Payment_Terms ?? 'NET 30',
+    //             'Subtotal'              => $subtotal,
+    //             'Discount'              => 0,
+    //             'PPN'                   => $ppnAmount,
+    //             'PPH'                   => 0,
+    //             'Delivery_Fee'          => $deliveryFee,
+    //             'Total'                 => $grandTotal,
+    //             'Total_Paid'            => 0,
+    //             'Status'                => 'OPEN',
+    //             'Status_Receive'        => 'OPEN',
+    //             'Currency'              => 'IDR',
+    //             'Remark'                => $remarkInfo,
+    //             'Date_Trx'              => now(),
+    //             'User_Trx'              => $username,
+    //         ]);
+
+    //         // 2. Insert Detail PO khusus item yang dicentang
+    //         foreach ($selectedItems as $item) {
+    //             $unitPrice = $item->Quoted_Price ?? $item->Price ?? 0;
+    //             $lineTotal = ($item->Total_Price > 0) ? $item->Total_Price : ($item->Qty * $unitPrice);
+
+    //             DB::table('purchase_order_dtl')->insert([
+    //                 'Location'      => $pr->Location ?? 'HO',
+    //                 'PR_No'         => $pr->PR_No,
+    //                 'PO_No'         => $poNo,
+    //                 'Category'      => $pr->Category ?? null,
+    //                 'Sub_Category'  => $pr->Sub_Category ?? null,
+    //                 'Purchase_Type' => $pr->Purchase_Type ?? null,
+    //                 'Product_Code'  => $item->Product_Code,
+    //                 'Product_Desc'  => $item->Product_Desc,
+    //                 'Specification' => $item->Specification ?? null,
+    //                 'Qty'           => $item->Qty,
+    //                 'Unit'          => $item->Unit,
+    //                 'Price'         => $unitPrice,
+    //                 'Discount'      => 0,
+    //                 'Subtotal'      => $lineTotal,
+    //                 'PPN'           => 0,
+    //                 'PPN_pct'       => 0,
+    //                 'Total'         => $lineTotal,
+    //                 'Qty_Receive'   => 0,
+    //                 'Qty_Remain'    => $item->Qty,
+    //                 'Currency'      => 'IDR',
+    //             ]);
+    //         }
+
+    //         // 3. Tandai RFQ vendor ini sebagai AWARDED (Pemenang parsial/penuh)
+    //         DB::table('rfq')->where('RFQ_No', $rfq->RFQ_No)->update(['Status' => 'AWARDED']);
+
+    //         // 4. Cek apakah masih ada sisa item PR yang belum dibuatkan PO
+    //         $totalPrItems = DB::table('purchase_request_dtl')->where('PR_No', $prNo)->count();
+    //         $totalOrderedItems = DB::table('purchase_order_dtl')->where('PR_No', $prNo)->distinct('Product_Code')->count('Product_Code');
+
+    //         $newPrStatus = ($totalOrderedItems >= $totalPrItems) ? 'PO_CREATED' : 'PARTIAL_PO';
+    //         DB::table('purchase_request')->where('PR_No', $prNo)->update(['Status' => $newPrStatus]);
+
+    //         DB::commit();
+
+    //         return response()->json([
+    //             'status'  => 'success',
+    //             'message' => "Split PO {$poNo} berhasil diterbitkan untuk {$supplier->Company_Name} (" . count($productCodes) . " item)!",
+    //             'po_no'   => $poNo
+    //         ]);
+    //     } catch (\Exception $e) {
+    //         DB::rollBack();
+    //         return response()->json([
+    //             'status'  => 'error',
+    //             'message' => 'Gagal membuat Split PO: ' . $e->getMessage()
+    //         ], 500);
+    //     }
+    // }
+
+
+
+// Generate Split PO (1 PR menjadi Banyak PO berdasarkan item yang diceklis per vendor)
     // Generate Split PO (1 PR menjadi Banyak PO berdasarkan item yang diceklis per vendor)
     public function generateSplitPO(Request $request)
     {
@@ -2469,6 +2808,7 @@ public function detailPO(Request $request)
             $rfq = $rfqQuery->first();
 
             if (!$pr || !$rfq) {
+                DB::rollBack();
                 return response()->json(['status' => 'error', 'message' => 'Data PR atau RFQ Vendor tidak ditemukan.'], 404);
             }
 
@@ -2482,6 +2822,7 @@ public function detailPO(Request $request)
                 ->toArray();
 
             if (!empty($alreadyOrdered)) {
+                DB::rollBack();
                 return response()->json([
                     'status'  => 'error',
                     'message' => 'Item berikut sudah pernah diterbitkan PO aktifnya: ' . implode(', ', $alreadyOrdered)
@@ -2489,6 +2830,7 @@ public function detailPO(Request $request)
             }
 
             $supplier = DB::table('supplier')->where('Supplier_ID', $supplierId)->first();
+            $supplierName = $supplier->Company_Name ?? $supplierId;
 
             // Ambil detail penawaran hanya untuk item yang dicentang
             $selectedItems = DB::table('rfq_dtl')
@@ -2497,48 +2839,72 @@ public function detailPO(Request $request)
                 ->get();
 
             if ($selectedItems->isEmpty()) {
+                DB::rollBack();
                 return response()->json(['status' => 'error', 'message' => 'Rincian harga item tidak ditemukan.'], 404);
             }
 
             // Hitung Subtotal, PPN, dan Grand Total khusus item yang dicentang
             $subtotal = 0;
             foreach ($selectedItems as $item) {
-                $unitPrice = $item->Quoted_Price ?? $item->Price ?? 0;
-                $lineTotal = ($item->Total_Price > 0) ? $item->Total_Price : ($item->Qty * $unitPrice);
+                $unitPrice = (float) ($item->Quoted_Price ?? $item->Price ?? 0);
+                $lineTotal = ((float) ($item->Total_Price ?? 0) > 0)
+                    ? (float) $item->Total_Price
+                    : ((float) $item->Qty * $unitPrice);
                 $subtotal += $lineTotal;
             }
 
-            $taxPercent  = floatval($rfq->Tax_Percent ?? 11);
-            $ppnAmount   = $subtotal * ($taxPercent / 100);
-            // Ongkir diambil penuh hanya jika belum pernah dibebankan pada PO vendor ini di PR yang sama
+            $taxPercent = (float) ($rfq->Tax_Percent ?? 11);
+            $ppnAmount  = $subtotal * ($taxPercent / 100);
+
+            // Ongkir diambil penuh hanya jika belum pernah dibebankan pada PO aktif vendor ini di PR yang sama
             $hasPreviousPoSameVendor = DB::table('purchase_order')
                 ->where('PR_No', $prNo)
                 ->where('Supplier', $supplierId)
+                ->where('Status', '!=', 'CANCELLED')
                 ->exists();
-            $deliveryFee = $hasPreviousPoSameVendor ? 0 : floatval($rfq->Shipping_Cost ?? 0);
+            $deliveryFee = $hasPreviousPoSameVendor ? 0 : (float) ($rfq->Shipping_Cost ?? 0);
             $grandTotal  = $subtotal + $ppnAmount + $deliveryFee;
 
-            // Generate Nomor PO Otomatis (Format: PO/GEU/YYYYMM-XXXX)
+            // Generate Nomor PO Otomatis dengan lockForUpdate agar tidak bentrok saat submit bersamaan
             $prefix = 'PO/GEU/' . date('Ym') . '-';
             $lastPo = DB::table('purchase_order')
                 ->where('PO_No', 'like', $prefix . '%')
                 ->orderBy('ID', 'desc')
+                ->lockForUpdate()
                 ->first();
             $nextNum = $lastPo ? ((int) substr($lastPo->PO_No, -4)) + 1 : 1;
             $poNo    = $prefix . str_pad($nextNum, 4, '0', STR_PAD_LEFT);
 
             $username = session('username') ?? (auth()->user()->Username ?? auth()->user()->name ?? 'admin');
+            $userData = DB::table('users')
+                ->where('username', $username)
+                ->orWhere('Username', $username)
+                ->first();
+
+            // Ambil Purchase_Type langsung dari purchase_request
+            $purchaseType = !empty($pr->Purchase_Type)
+                ? strtoupper(trim((string) $pr->Purchase_Type))
+                : 'QUOTATION';
+
+            $suppliesType = !empty($pr->Supplies_Type)
+                ? strtoupper(trim((string) $pr->Supplies_Type))
+                : 'NON OPS';
+            if (!in_array($suppliesType, ['OPS', 'NON OPS'], true)) {
+                $suppliesType = 'NON OPS';
+            }
 
             $remarkInfo = 'Split PO | Ref RFQ: ' . $rfq->RFQ_No;
             if (!empty($rfq->Quotation_No)) {
                 $remarkInfo .= ' | Ref QTN: ' . $rfq->Quotation_No;
             }
 
-            // 1. Insert Header PO
-            DB::table('purchase_order')->insert([
-                'Location'              => $pr->Location ?? 'HO',
+            // 1. Insert Header PO & ambil ID-nya
+            $poId = DB::table('purchase_order')->insertGetId([
+                'Location'              => $pr->Location ?? ($userData->Location ?? 'HO'),
                 'Process_By'            => $username,
-                'Purchase_Type'         => $pr->Purchase_Type ?? null,
+                'Purchase_Type'         => $purchaseType,
+                'Supplies_Type'         => $suppliesType,
+                'Is_Emergency'          => 0,
                 'Purchase_Category'     => $pr->Category ?? null,
                 'Purchase_Sub_Category' => $pr->Sub_Category ?? null,
                 'PR_No'                 => $pr->PR_No,
@@ -2548,6 +2914,7 @@ public function detailPO(Request $request)
                 'Department'            => $pr->Department,
                 'PIC_Address'           => $pr->PIC_Address ?? null,
                 'PIC_Phone'             => $pr->PIC_Phone ?? null,
+                'PIC_Email'             => $pr->PIC_Email ?? null,
                 'PIC'                   => $pr->PIC ?? null,
                 'Supplier'              => $supplierId,
                 'Supplier_PIC'          => $supplier->Contact_Person ?? null,
@@ -2570,16 +2937,18 @@ public function detailPO(Request $request)
 
             // 2. Insert Detail PO khusus item yang dicentang
             foreach ($selectedItems as $item) {
-                $unitPrice = $item->Quoted_Price ?? $item->Price ?? 0;
-                $lineTotal = ($item->Total_Price > 0) ? $item->Total_Price : ($item->Qty * $unitPrice);
+                $unitPrice = (float) ($item->Quoted_Price ?? $item->Price ?? 0);
+                $lineTotal = ((float) ($item->Total_Price ?? 0) > 0)
+                    ? (float) $item->Total_Price
+                    : ((float) $item->Qty * $unitPrice);
 
                 DB::table('purchase_order_dtl')->insert([
-                    'Location'      => $pr->Location ?? 'HO',
+                    'Location'      => $pr->Location ?? ($userData->Location ?? 'HO'),
                     'PR_No'         => $pr->PR_No,
                     'PO_No'         => $poNo,
                     'Category'      => $pr->Category ?? null,
                     'Sub_Category'  => $pr->Sub_Category ?? null,
-                    'Purchase_Type' => $pr->Purchase_Type ?? null,
+                    'Purchase_Type' => $purchaseType,
                     'Product_Code'  => $item->Product_Code,
                     'Product_Desc'  => $item->Product_Desc,
                     'Specification' => $item->Specification ?? null,
@@ -2600,19 +2969,66 @@ public function detailPO(Request $request)
             // 3. Tandai RFQ vendor ini sebagai AWARDED (Pemenang parsial/penuh)
             DB::table('rfq')->where('RFQ_No', $rfq->RFQ_No)->update(['Status' => 'AWARDED']);
 
-            // 4. Cek apakah masih ada sisa item PR yang belum dibuatkan PO
+            // 4. Cek apakah masih ada sisa item PR yang belum dibuatkan PO aktif
             $totalPrItems = DB::table('purchase_request_dtl')->where('PR_No', $prNo)->count();
-            $totalOrderedItems = DB::table('purchase_order_dtl')->where('PR_No', $prNo)->distinct('Product_Code')->count('Product_Code');
+            $totalOrderedItems = DB::table('purchase_order_dtl as pod')
+                ->join('purchase_order as po', 'pod.PO_No', '=', 'po.PO_No')
+                ->where('pod.PR_No', $prNo)
+                ->where('po.Status', '!=', 'CANCELLED')
+                ->distinct('pod.Product_Code')
+                ->count('pod.Product_Code');
 
             $newPrStatus = ($totalOrderedItems >= $totalPrItems) ? 'PO_CREATED' : 'PARTIAL_PO';
             DB::table('purchase_request')->where('PR_No', $prNo)->update(['Status' => $newPrStatus]);
 
+            // 5. Submit ke Approval Workflow Engine
+            $workflow    = app(\App\Services\Approval\ApprovalWorkflowService::class);
+            $requesterId = (int) ($userData->id ?? (auth()->id() ?? 0));
+
+            $context = [
+                'Request_Type'          => 'PURCHASE_ORDER',
+                'Location'              => $pr->Location ?? ($userData->Location ?? 'HO'),
+                'Company_ID'            => $userData->Company_ID ?? 'GEU',
+                'Department'            => 'PROCUREMENT',
+                'Request_Department'    => $pr->Department,
+                'Amount'                => (float) $grandTotal,
+                'Purchase_Type'         => $purchaseType,
+                'Supplies_Type'         => $suppliesType,
+                'Purchase_Category'     => $pr->Category ?? null,
+                'Purchase_Sub_Category' => $pr->Sub_Category ?? null,
+                'PO_No'                 => $poNo,
+                'PR_No'                 => $pr->PR_No,
+                'RFQ_No'                => $rfq->RFQ_No,
+                'Supplier'              => $supplierId,
+            ];
+
+            $approvalReq = $workflow->submit([
+                'Request_No'  => $poNo,
+                'Description' => "Approval Split PO {$poNo} (Ref PR: {$pr->PR_No} | RFQ: {$rfq->RFQ_No})",
+            ], $context, $requesterId);
+            $approvalReqId = $approvalReq->ID ?? null;
+
+            if ($poId && $approvalReqId) {
+                DB::table('approval_request')->where('ID', (int) $approvalReqId)->update([
+                    'Map_To' => (int) $poId,
+                ]);
+
+                $poUpdate = [
+                    'Approval_Request_ID' => (int) $approvalReqId,
+                ];
+                if (\Illuminate\Support\Facades\Schema::hasColumn('purchase_order', 'Approval_Status')) {
+                    $poUpdate['Approval_Status'] = (string) ($approvalReq->Status ?? 'IN_PROGRESS');
+                }
+                DB::table('purchase_order')->where('ID', (int) $poId)->update($poUpdate);
+            }
+
             DB::commit();
 
             return response()->json([
-                'status'  => 'success',
-                'message' => "Split PO {$poNo} berhasil diterbitkan untuk {$supplier->Company_Name} (" . count($productCodes) . " item)!",
-                'po_no'   => $poNo
+                'status'              => 'success',
+                'message'             => "Split PO {$poNo} berhasil diterbitkan & dikirim ke approval untuk {$supplierName} (" . count($productCodes) . " item)!",
+                'po_no'               => $poNo,
+                'approval_request_id' => $approvalReqId,
             ]);
         } catch (\Exception $e) {
             DB::rollBack();
@@ -2622,6 +3038,8 @@ public function detailPO(Request $request)
             ], 500);
         }
     }
+
+
 
 
     // Cancel / Batalkan PO dan kembalikan item agar bisa dipilih ulang di Matrix v3
@@ -2715,6 +3133,93 @@ public function detailPO(Request $request)
     }
 
 
+private function submitPOToApprovalWorkflow(int $poId, string $poNo, $poRow, $requesterUser = null): ?int
+{
+    if (!Schema::hasTable('approval_request')) {
+        return null;
+    }
+
+    $existing = DB::table('approval_request')
+        ->where('Request_No', $poNo)
+        ->whereIn('Request_Type', ['PURCHASE_ORDER', 'PO'])
+        ->orderByDesc('ID')
+        ->first();
+
+    if ($existing) {
+        $existingId = (int) $existing->ID;
+        $poUpdate = ['Approval_Request_ID' => $existingId];
+        if (Schema::hasColumn('purchase_order', 'Approval_Status')) {
+            $poUpdate['Approval_Status'] = strtoupper((string) ($existing->Status ?? 'IN_PROGRESS'));
+        }
+        DB::table('purchase_order')->where('ID', $poId)->update($poUpdate);
+        return $existingId;
+    }
+
+    $username    = session('username') ?? (auth()->user()->Username ?? auth()->user()->username ?? auth()->user()->name ?? 'admin');
+    $userData    = $requesterUser ?: DB::table('users')->where('username', $username)->first();
+    $requesterId = (int) ($userData->id ?? (auth()->id() ?? 0));
+    $location    = $poRow->Location ?? ($userData->Location ?? 'HO');
+    $grandTotal  = (float) ($poRow->Total ?? 0);
+
+    $context = [
+        'Request_Type'          => 'PURCHASE_ORDER',
+        'Location'              => $location,
+        'Company_ID'            => $userData->Company_ID ?? 'GEU',
+        'Department'            => 'PROCUREMENT',
+        'Request_Department'    => $poRow->Department ?? null,
+        'Amount'                => $grandTotal,
+        'Purchase_Type'         => !empty($poRow->Purchase_Type) ? $poRow->Purchase_Type : 'QUOTATION',
+        'Supplies_Type'         => $poRow->Supplies_Type ?? 'NON OPS',
+        'Purchase_Category'     => $poRow->Purchase_Category ?? null,
+        'Purchase_Sub_Category' => $poRow->Purchase_Sub_Category ?? null,
+        'PO_No'                 => $poNo,
+        'PR_No'                 => $poRow->PR_No ?? null,
+        'Supplier'              => $poRow->Supplier ?? null,
+    ];
+
+    $approvalReqId  = null;
+    $approvalStatus = 'IN_PROGRESS';
+
+    if (class_exists(\App\Services\Approval\ApprovalWorkflowService::class)) {
+        $workflow    = app(\App\Services\Approval\ApprovalWorkflowService::class);
+        $approvalReq = $workflow->submit([
+            'Request_No'  => $poNo,
+            'Description' => "Approval PO {$poNo} (Ref PR: " . ($poRow->PR_No ?? '-') . " | Dept: PROCUREMENT)",
+        ], $context, $requesterId);
+
+        $approvalReqId  = $approvalReq->ID ?? null;
+        $approvalStatus = strtoupper((string) ($approvalReq->Status ?? 'IN_PROGRESS'));
+    }
+
+    if (!$approvalReqId) {
+        $this->createPOApprovalRequest($poNo);
+        $createdReq = DB::table('approval_request')
+            ->where('Request_No', $poNo)
+            ->orderByDesc('ID')
+            ->first();
+        $approvalReqId  = $createdReq->ID ?? null;
+        $approvalStatus = strtoupper((string) ($createdReq->Status ?? 'IN_PROGRESS'));
+    }
+
+    if ($approvalReqId) {
+        DB::table('approval_request')->where('ID', (int) $approvalReqId)->update([
+            'Map_To'     => (int) $poId,
+            'Department' => 'PROCUREMENT',
+        ]);
+
+        $poUpdate = ['Approval_Request_ID' => (int) $approvalReqId];
+        if (Schema::hasColumn('purchase_order', 'Approval_Status')) {
+            $poUpdate['Approval_Status'] = $approvalStatus ?: 'IN_PROGRESS';
+        }
+        DB::table('purchase_order')->where('ID', (int) $poId)->update($poUpdate);
+    }
+
+    return $approvalReqId ? (int) $approvalReqId : null;
+}
+
+
+
+
     // 1. Proses APPROVED PO
     public function approvePO(Request $request)
     {
@@ -2745,33 +3250,57 @@ public function detailPO(Request $request)
         ]);
     }
 
-    // 2. Proses DELIVERY PO (Barang dalam pengiriman vendor)
-    public function deliveryPO(Request $request)
-    {
-        $poNo     = $request->input('po_no');
-        $suratJln = trim($request->input('delivery_note', ''));
-        $username = session('username') ?? (auth()->user()->Username ?? auth()->user()->name ?? 'admin');
+   // 2. Proses DELIVERY PO (Barang dalam pengiriman vendor)
+public function deliveryPO(Request $request)
+{
+    $poNo     = trim((string) $request->input('po_no'));
+    $suratJln = trim((string) $request->input('delivery_note', ''));
+    $username = session('username') ?? (auth()->user()->Username ?? auth()->user()->name ?? 'admin');
 
-        $po = DB::table('purchase_order')->where('PO_No', $poNo)->first();
-        if (!$po) {
-            return response()->json(['status' => 'error', 'message' => 'Data PO tidak ditemukan.'], 404);
-        }
-
-        $remark = $po->Remark ?? '';
-        $infoSj = !empty($suratJln) ? " (No. SJ/Resi: {$suratJln})" : '';
-        $remark .= " | Delivery by {$username} (" . date('d-m-Y') . "){$infoSj}";
-
-        DB::table('purchase_order')->where('PO_No', $poNo)->update([
-            'Status'         => 'DELIVERY',
-            'Status_Receive' => 'ON_DELIVERY',
-            'Remark'         => $remark,
-        ]);
-
-        return response()->json([
-            'status'  => 'success',
-            'message' => "Status {$poNo} berhasil diubah menjadi DELIVERY!"
-        ]);
+    $po = DB::table('purchase_order')->where('PO_No', $poNo)->first();
+    if (!$po) {
+        return response()->json(['status' => 'error', 'message' => 'Data PO tidak ditemukan.'], 404);
     }
+
+    $approvalStatus = strtoupper(trim((string) ($po->Approval_Status ?? '')));
+    if ($approvalStatus === '' && !empty($po->Approval_Request_ID) && Schema::hasTable('approval_request')) {
+        $reqRow = DB::table('approval_request')->where('ID', (int) $po->Approval_Request_ID)->first();
+        $approvalStatus = strtoupper(trim((string) ($reqRow->Status ?? '')));
+    }
+
+    if ($approvalStatus !== 'APPROVED') {
+        $labelStatus = $approvalStatus !== '' ? $approvalStatus : 'BELUM APPROVED';
+        return response()->json([
+            'status'  => 'error',
+            'message' => "PO {$poNo} tidak dapat diproses Delivery karena Approval_Status masih {$labelStatus} (wajib APPROVED)."
+        ], 422);
+    }
+
+    $currentPoStatus = strtoupper(trim((string) ($po->Status ?? 'OPEN')));
+    if (!in_array($currentPoStatus, ['OPEN', 'APPROVED'], true)) {
+        return response()->json([
+            'status'  => 'error',
+            'message' => "PO {$poNo} tidak dapat diubah ke DELIVERY dari status {$currentPoStatus}."
+        ], 422);
+    }
+
+    $remark = $po->Remark ?? '';
+    $infoSj = !empty($suratJln) ? " (No. SJ/Resi: {$suratJln})" : '';
+    $remark .= " | Delivery by {$username} (" . date('d-m-Y') . "){$infoSj}";
+
+    DB::table('purchase_order')->where('PO_No', $poNo)->update([
+        'Status'         => 'DELIVERY',
+        'Status_Receive' => 'ON_DELIVERY',
+        'Remark'         => $remark,
+        'User_Trx'       => $username,
+        'Date_Trx'       => now(),
+    ]);
+
+    return response()->json([
+        'status'  => 'success',
+        'message' => "Status {$poNo} berhasil diubah menjadi DELIVERY!"
+    ]);
+}
 
    // 3. Proses RECEIVED PO (Penerimaan Barang Parsial / Penuh + Catat ke good_receive & good_receive_dtl)
     public function receivePO(Request $request)
@@ -3752,6 +4281,35 @@ public function purchaseOrderListIndex()
 // 2. Endpoint XML DHTMLX Grid untuk Seluruh Daftar Purchase Order
 public function xmlPurchaseOrderList()
 {
+    $hasApprovalStatusCol = \Illuminate\Support\Facades\Schema::hasColumn('purchase_order', 'Approval_Status');
+    $hasApprovedByCol     = \Illuminate\Support\Facades\Schema::hasColumn('purchase_order', 'Approved_By');
+    $hasApprovedAtCol     = \Illuminate\Support\Facades\Schema::hasColumn('purchase_order', 'Approved_At');
+
+    $selectCols = [
+        'po.ID',
+        'po.PO_No',
+        'po.PO_Date',
+        'po.PR_No',
+        'po.Supplier',
+        's.Company_Name',
+        'po.Department',
+        'po.Term_Payment',
+        'po.Total',
+        'po.Status',
+        'po.Status_Receive',
+        'po.User_Trx',
+    ];
+
+    if ($hasApprovalStatusCol) {
+        $selectCols[] = 'po.Approval_Status';
+    }
+    if ($hasApprovedByCol) {
+        $selectCols[] = 'po.Approved_By';
+    }
+    if ($hasApprovedAtCol) {
+        $selectCols[] = 'po.Approved_At';
+    }
+
     $pos = DB::table('purchase_order as po')
         ->leftJoin(
             'supplier as s',
@@ -3759,20 +4317,7 @@ public function xmlPurchaseOrderList()
             '=',
             DB::raw('s.Supplier_ID COLLATE utf8mb4_unicode_ci')
         )
-        ->select(
-            'po.ID',
-            'po.PO_No',
-            'po.PO_Date',
-            'po.PR_No',
-            'po.Supplier',
-            's.Company_Name',
-            'po.Department',
-            'po.Term_Payment',
-            'po.Total',
-            'po.Status',
-            'po.Status_Receive',
-            'po.User_Trx'
-        )
+        ->select($selectCols)
         ->orderBy('po.ID', 'desc')
         ->get();
 
@@ -3785,18 +4330,34 @@ public function xmlPurchaseOrderList()
             ? $row->Supplier . ' - ' . $row->Company_Name
             : ($row->Supplier ?? '-');
 
-        $xml .= '<row id="' . htmlspecialchars($row->PO_No) . '">';
+        $approvalStatus = $hasApprovalStatusCol
+            ? strtoupper(trim((string) ($row->Approval_Status ?? '')))
+            : '';
+
+        $approvedBy = $hasApprovedByCol
+            ? trim((string) ($row->Approved_By ?? ''))
+            : '';
+
+        $approvedAt = $hasApprovedAtCol
+            ? trim((string) ($row->Approved_At ?? ''))
+            : '';
+
+        $xml .= '<row id="' . htmlspecialchars($row->PO_No, ENT_QUOTES, 'UTF-8') . '">';
+        $xml .= '<userdata name="approval_status">' . htmlspecialchars($approvalStatus, ENT_QUOTES, 'UTF-8') . '</userdata>';
         $xml .= '<cell>' . $no++ . '</cell>';
-        $xml .= '<cell>' . htmlspecialchars($row->PO_No) . '</cell>';
-        $xml .= '<cell>' . htmlspecialchars($row->PO_Date ?? '-') . '</cell>';
-        $xml .= '<cell>' . htmlspecialchars($row->PR_No ?? '-') . '</cell>';
-        $xml .= '<cell>' . htmlspecialchars($vendorDisplay) . '</cell>';
-        $xml .= '<cell>' . htmlspecialchars($row->Department ?? '-') . '</cell>';
-        $xml .= '<cell>' . htmlspecialchars($row->Term_Payment ?? '-') . '</cell>';
+        $xml .= '<cell>' . htmlspecialchars($row->PO_No, ENT_QUOTES, 'UTF-8') . '</cell>';
+        $xml .= '<cell>' . htmlspecialchars($row->PO_Date ?? '-', ENT_QUOTES, 'UTF-8') . '</cell>';
+        $xml .= '<cell>' . htmlspecialchars($row->PR_No ?? '-', ENT_QUOTES, 'UTF-8') . '</cell>';
+        $xml .= '<cell>' . htmlspecialchars($vendorDisplay, ENT_QUOTES, 'UTF-8') . '</cell>';
+        $xml .= '<cell>' . htmlspecialchars($row->Department ?? '-', ENT_QUOTES, 'UTF-8') . '</cell>';
+        $xml .= '<cell>' . htmlspecialchars($row->Term_Payment ?? '-', ENT_QUOTES, 'UTF-8') . '</cell>';
         $xml .= '<cell>' . number_format($row->Total ?? 0, 0, ',', '.') . '</cell>';
-        $xml .= '<cell>' . htmlspecialchars($row->Status ?? 'OPEN') . '</cell>';
-        $xml .= '<cell>' . htmlspecialchars($row->Status_Receive ?? 'OPEN') . '</cell>';
-        $xml .= '<cell>' . htmlspecialchars($row->User_Trx ?? '-') . '</cell>';
+        $xml .= '<cell>' . htmlspecialchars($row->Status ?? 'OPEN', ENT_QUOTES, 'UTF-8') . '</cell>';
+        $xml .= '<cell>' . htmlspecialchars($row->Status_Receive ?? 'OPEN', ENT_QUOTES, 'UTF-8') . '</cell>';
+        $xml .= '<cell>' . htmlspecialchars($row->User_Trx ?? '-', ENT_QUOTES, 'UTF-8') . '</cell>';
+        $xml .= '<cell>' . htmlspecialchars($approvalStatus !== '' ? $approvalStatus : '-', ENT_QUOTES, 'UTF-8') . '</cell>';
+        $xml .= '<cell>' . htmlspecialchars($approvedBy !== '' ? $approvedBy : '-', ENT_QUOTES, 'UTF-8') . '</cell>';
+        $xml .= '<cell>' . htmlspecialchars($approvedAt !== '' ? $approvedAt : '-', ENT_QUOTES, 'UTF-8') . '</cell>';
         $xml .= '</row>';
     }
 
@@ -3804,7 +4365,6 @@ public function xmlPurchaseOrderList()
 
     return response($xml, 200)->header('Content-Type', 'text/xml');
 }
-
 // 3. Form Edit PO (Disamakan dengan form Create PO Emergency + fitur tambah/hapus item)
 public function editPOForm(Request $request)
 {
@@ -4148,7 +4708,186 @@ public function createEmergencyPOForm()
     ));
 }
 
-// 2. Simpan PO Emergency ke purchase_order & purchase_order_dtl
+// // 2. Simpan PO Emergency ke purchase_order & purchase_order_dtl
+// public function storeEmergencyPO(Request $request)
+// {
+//     $request->validate([
+//         'po_date'          => 'required|date',
+//         'supplier_id'      => 'required|string',
+//         'department'       => 'required|string',
+//         'emergency_reason' => 'required|string',
+//         'items'            => 'required|array|min:1',
+//     ]);
+
+//     $username   = session('username') ?? (auth()->user()->Username ?? auth()->user()->name ?? 'admin');
+//     $userData   = DB::table('users')->where('username', $username)->first();
+//     $location   = $userData->Location ?? 'HO';
+//     $supplierId = trim((string) $request->input('supplier_id'));
+//     $supplier   = DB::table('supplier')->where('Supplier_ID', $supplierId)->first();
+
+//     DB::beginTransaction();
+//     try {
+//         // Generate ulang nomor PO di dalam transaksi agar aman dari bentrok
+//         $prefix = 'PO/GEU/' . date('Ym') . '-';
+//         $lastPo = DB::table('purchase_order')
+//             ->where('PO_No', 'like', $prefix . '%')
+//             ->orderBy('ID', 'desc')
+//             ->lockForUpdate()
+//             ->first();
+
+//         $nextNum = $lastPo ? ((int) substr($lastPo->PO_No, -4)) + 1 : 1;
+//         $poNo    = $prefix . str_pad($nextNum, 4, '0', STR_PAD_LEFT);
+
+//         $subtotal = 0;
+//         $validItems = [];
+
+//         foreach ($request->input('items', []) as $row) {
+//             $desc  = trim((string) ($row['product_desc'] ?? ''));
+//             $qty   = floatval($row['qty'] ?? 0);
+//             $price = floatval($row['price'] ?? 0);
+
+//             if ($desc === '' || $qty <= 0) {
+//                 continue;
+//             }
+
+//             $lineTotal = $qty * $price;
+//             $subtotal += $lineTotal;
+
+//             $validItems[] = [
+//                 'product_code'  => trim((string) ($row['product_code'] ?? '')) ?: 'EMERGENCY-ITEM',
+//                 'product_desc'  => $desc,
+//                 'specification' => trim((string) ($row['specification'] ?? '')),
+//                 'qty'           => $qty,
+//                 'unit'          => trim((string) ($row['unit'] ?? 'PCS')) ?: 'PCS',
+//                 'price'         => $price,
+//                 'total'         => $lineTotal,
+//             ];
+//         }
+
+//         if (empty($validItems)) {
+//             DB::rollBack();
+//             return response()->json([
+//                 'status'  => 'error',
+//                 'message' => 'Minimal harus mengisi 1 item dengan deskripsi dan qty valid.'
+//             ], 422);
+//         }
+
+//         $discount    = floatval($request->input('discount', 0));
+//         $ppn         = floatval($request->input('ppn', 0));
+//         $deliveryFee = floatval($request->input('delivery_fee', 0));
+//         $grandTotal  = max(0, $subtotal - $discount + $ppn + $deliveryFee);
+
+//         $siteDest = trim((string) $request->input('site_destination', $location));
+//         $picPhone = trim((string) $request->input('pic_phone', ''));
+//         $picEmail = trim((string) $request->input('pic_email', ''));
+
+//         // Hitung otomatis Lead Time Emergency (<= 1 hari kerja sejak PO_Date)
+//         $poDateCarbon = \Carbon\Carbon::parse($request->input('po_date'))->startOfDay();
+//         $dueDateCarbon = $poDateCarbon->copy()->addDay();
+//         while ($dueDateCarbon->isWeekend()) {
+//             $dueDateCarbon->addDay();
+//         }
+//         $leadTimeDays = max(1, $poDateCarbon->diffInDaysFiltered(function ($d) {
+//             return !$d->isWeekend();
+//         }, $dueDateCarbon));
+//         $leadTimeInfo = "Lead Time Emergency: <= {$leadTimeDays} hari kerja (Target: {$dueDateCarbon->format('d/m/Y')})";
+
+//         $termPayment = trim((string) $request->input('term_payment', 'NET 30'));
+//         $category    = $request->input('purchase_category', 'NON ASSET');
+//         $subCategory = $request->input('purchase_sub_category', 'BARANG');
+//         $reason      = trim((string) $request->input('emergency_reason'));
+//         $suppliesType = strtoupper(trim((string) $request->input('supplies_type', 'NON OPS')));
+//             if (!in_array($suppliesType, ['OPS', 'NON OPS'], true)) {
+//                 $suppliesType = 'NON OPS';
+//             }
+
+//         // Insert Header PO (PR_No ditandai EMERGENCY / BYPASS-PR)
+//         $poHeaderData = [
+//     'Location'              => $location,
+//     'Process_By'            => $username,
+//     'Purchase_Type'         => 'EMERGENCY',
+//     'Purchase_Category'     => $category,
+//     'Purchase_Sub_Category' => $subCategory,
+//     'PR_No'                 => 'EMERGENCY',
+//     'PO_No'                 => $poNo,
+//     'PO_Date'               => $request->input('po_date'),
+//     'PO_Dest'               => $siteDest,
+//     'Department'            => $request->input('department'),
+//     'PIC_Address'           => $siteDest,
+//     'PIC_Phone'             => $picPhone ?: null,
+//     'PIC_Email'             => $picEmail ?: null,
+//     'PIC'                   => trim((string) $request->input('pic', $username)),
+//     'Supplier'              => $supplierId,
+//     'Supplier_PIC'          => $supplier->Contact_Person ?? null,
+//     'Term_Payment'          => $termPayment,
+//     'Pay_Term'              => $termPayment,
+//     'Subtotal'              => $subtotal,
+//     'Discount'              => $discount,
+//     'PPN'                   => $ppn,
+//     'PPH'                   => 0,
+//     'Delivery_Fee'          => $deliveryFee,
+//     'Total'                 => $grandTotal,
+//     'Total_Paid'            => 0,
+//     'Status'                => 'OPEN',
+//     'Status_Receive'        => 'OPEN',
+//     'Currency'              => 'IDR',
+//     'Remark'                => "[PO EMERGENCY - {$suppliesType} - BYPASS PR/RFQ/QTN] {$reason} | {$leadTimeInfo}",
+//     'Date_Trx'              => now(),
+//     'User_Trx'              => $username,
+// ];
+
+// if (\Schema::hasColumn('purchase_order', 'Supplies_Type')) {
+//     $poHeaderData['Supplies_Type'] = $suppliesType;
+// }
+
+// DB::table('purchase_order')->insert($poHeaderData);
+
+//         // Insert Detail Item ke purchase_order_dtl
+//         foreach ($validItems as $it) {
+//             DB::table('purchase_order_dtl')->insert([
+//                 'Location'      => $location,
+//                 'PR_No'         => 'EMERGENCY',
+//                 'PO_No'         => $poNo,
+//                 'Category'      => $category,
+//                 'Sub_Category'  => $subCategory,
+//                 'Purchase_Type' => 'EMERGENCY',
+//                 'Product_Code'  => $it['product_code'],
+//                 'Product_Desc'  => $it['product_desc'],
+//                 'Specification' => $it['specification'] ?: null,
+//                 'Qty'           => $it['qty'],
+//                 'Unit'          => $it['unit'],
+//                 'Price'         => $it['price'],
+//                 'Discount'      => 0,
+//                 'Subtotal'      => $it['total'],
+//                 'PPN'           => 0,
+//                 'PPN_pct'       => 0,
+//                 'Total'         => $it['total'],
+//                 'Qty_Receive'   => 0,
+//                 'Qty_Remain'    => $it['qty'],
+//                 'Currency'      => 'IDR',
+//             ]);
+//         }
+
+//         DB::commit();
+
+//         return response()->json([
+//             'status'  => 'success',
+//             'po_no'   => $poNo,
+//             'message' => "PO Emergency {$poNo} berhasil diterbitkan!"
+//         ]);
+//     } catch (\Exception $e) {
+//         DB::rollBack();
+//         return response()->json([
+//             'status'  => 'error',
+//             'message' => 'Gagal menyimpan PO Emergency: ' . $e->getMessage()
+//         ], 500);
+//     }
+// }
+
+
+
+
+// 2. Simpan PO Emergency ke purchase_order & purchase_order_dtl + Approval Request
 public function storeEmergencyPO(Request $request)
 {
     $request->validate([
@@ -4178,7 +4917,7 @@ public function storeEmergencyPO(Request $request)
         $nextNum = $lastPo ? ((int) substr($lastPo->PO_No, -4)) + 1 : 1;
         $poNo    = $prefix . str_pad($nextNum, 4, '0', STR_PAD_LEFT);
 
-        $subtotal = 0;
+        $subtotal   = 0;
         $validItems = [];
 
         foreach ($request->input('items', []) as $row) {
@@ -4222,7 +4961,7 @@ public function storeEmergencyPO(Request $request)
         $picEmail = trim((string) $request->input('pic_email', ''));
 
         // Hitung otomatis Lead Time Emergency (<= 1 hari kerja sejak PO_Date)
-        $poDateCarbon = \Carbon\Carbon::parse($request->input('po_date'))->startOfDay();
+        $poDateCarbon  = \Carbon\Carbon::parse($request->input('po_date'))->startOfDay();
         $dueDateCarbon = $poDateCarbon->copy()->addDay();
         while ($dueDateCarbon->isWeekend()) {
             $dueDateCarbon->addDay();
@@ -4232,55 +4971,55 @@ public function storeEmergencyPO(Request $request)
         }, $dueDateCarbon));
         $leadTimeInfo = "Lead Time Emergency: <= {$leadTimeDays} hari kerja (Target: {$dueDateCarbon->format('d/m/Y')})";
 
-        $termPayment = trim((string) $request->input('term_payment', 'NET 30'));
-        $category    = $request->input('purchase_category', 'NON ASSET');
-        $subCategory = $request->input('purchase_sub_category', 'BARANG');
-        $reason      = trim((string) $request->input('emergency_reason'));
+        $termPayment  = trim((string) $request->input('term_payment', 'NET 30'));
+        $category     = $request->input('purchase_category', 'NON ASSET');
+        $subCategory  = $request->input('purchase_sub_category', 'BARANG');
+        $reason       = trim((string) $request->input('emergency_reason'));
         $suppliesType = strtoupper(trim((string) $request->input('supplies_type', 'NON OPS')));
-            if (!in_array($suppliesType, ['OPS', 'NON OPS'], true)) {
-                $suppliesType = 'NON OPS';
-            }
+        if (!in_array($suppliesType, ['OPS', 'NON OPS'], true)) {
+            $suppliesType = 'NON OPS';
+        }
 
         // Insert Header PO (PR_No ditandai EMERGENCY / BYPASS-PR)
         $poHeaderData = [
-    'Location'              => $location,
-    'Process_By'            => $username,
-    'Purchase_Type'         => 'EMERGENCY',
-    'Purchase_Category'     => $category,
-    'Purchase_Sub_Category' => $subCategory,
-    'PR_No'                 => 'EMERGENCY',
-    'PO_No'                 => $poNo,
-    'PO_Date'               => $request->input('po_date'),
-    'PO_Dest'               => $siteDest,
-    'Department'            => $request->input('department'),
-    'PIC_Address'           => $siteDest,
-    'PIC_Phone'             => $picPhone ?: null,
-    'PIC_Email'             => $picEmail ?: null,
-    'PIC'                   => trim((string) $request->input('pic', $username)),
-    'Supplier'              => $supplierId,
-    'Supplier_PIC'          => $supplier->Contact_Person ?? null,
-    'Term_Payment'          => $termPayment,
-    'Pay_Term'              => $termPayment,
-    'Subtotal'              => $subtotal,
-    'Discount'              => $discount,
-    'PPN'                   => $ppn,
-    'PPH'                   => 0,
-    'Delivery_Fee'          => $deliveryFee,
-    'Total'                 => $grandTotal,
-    'Total_Paid'            => 0,
-    'Status'                => 'OPEN',
-    'Status_Receive'        => 'OPEN',
-    'Currency'              => 'IDR',
-    'Remark'                => "[PO EMERGENCY - {$suppliesType} - BYPASS PR/RFQ/QTN] {$reason} | {$leadTimeInfo}",
-    'Date_Trx'              => now(),
-    'User_Trx'              => $username,
-];
+            'Location'              => $location,
+            'Process_By'            => $username,
+            'Purchase_Type'         => 'EMERGENCY',
+            'Purchase_Category'     => $category,
+            'Purchase_Sub_Category' => $subCategory,
+            'PR_No'                 => 'EMERGENCY',
+            'PO_No'                 => $poNo,
+            'PO_Date'               => $request->input('po_date'),
+            'PO_Dest'               => $siteDest,
+            'Department'            => $request->input('department'),
+            'PIC_Address'           => $siteDest,
+            'PIC_Phone'             => $picPhone ?: null,
+            'PIC_Email'             => $picEmail ?: null,
+            'PIC'                   => trim((string) $request->input('pic', $username)),
+            'Supplier'              => $supplierId,
+            'Supplier_PIC'          => $supplier->Contact_Person ?? null,
+            'Term_Payment'          => $termPayment,
+            'Pay_Term'              => $termPayment,
+            'Subtotal'              => $subtotal,
+            'Discount'              => $discount,
+            'PPN'                   => $ppn,
+            'PPH'                   => 0,
+            'Delivery_Fee'          => $deliveryFee,
+            'Total'                 => $grandTotal,
+            'Total_Paid'            => 0,
+            'Status'                => 'OPEN',
+            'Status_Receive'        => 'OPEN',
+            'Currency'              => 'IDR',
+            'Remark'                => "[PO EMERGENCY - {$suppliesType} - BYPASS PR/RFQ/QTN] {$reason} | {$leadTimeInfo}",
+            'Date_Trx'              => now(),
+            'User_Trx'              => $username,
+        ];
 
-if (\Schema::hasColumn('purchase_order', 'Supplies_Type')) {
-    $poHeaderData['Supplies_Type'] = $suppliesType;
-}
+        if (\Schema::hasColumn('purchase_order', 'Supplies_Type')) {
+            $poHeaderData['Supplies_Type'] = $suppliesType;
+        }
 
-DB::table('purchase_order')->insert($poHeaderData);
+        $poId = DB::table('purchase_order')->insertGetId($poHeaderData);
 
         // Insert Detail Item ke purchase_order_dtl
         foreach ($validItems as $it) {
@@ -4308,14 +5047,52 @@ DB::table('purchase_order')->insert($poHeaderData);
             ]);
         }
 
+        // Submit ke Approval Workflow Engine agar task & kandidat ter-generate otomatis
+        $workflow    = app(\App\Services\Approval\ApprovalWorkflowService::class);
+        $requesterId = (int) ($userData->id ?? (auth()->id() ?? 0));
+
+        $context = [
+            'Request_Type'          => 'PURCHASE_ORDER',
+            'Location'              => $location,
+            'Company_ID'            => $userData->Company_ID ?? 'GEU',
+            'Department'            => $request->input('department'),
+            'Amount'                => (float) $grandTotal,
+            'Purchase_Type'         => 'EMERGENCY',
+            'Supplies_Type'         => $suppliesType,
+            'Purchase_Category'     => $category,
+            'Purchase_Sub_Category' => $subCategory,
+            'PO_No'                 => $poNo,
+        ];
+
+        $approvalReq   = $workflow->submit([
+            'Request_No'  => $poNo,
+            'Description' => "Approval PO Emergency {$poNo} ({$suppliesType}) - {$reason}",
+        ], $context, $requesterId);
+        $approvalReqId = $approvalReq->ID ?? null;
+
+        if ($poId && $approvalReqId) {
+            DB::table('approval_request')->where('ID', (int) $approvalReqId)->update([
+                'Map_To' => (int) $poId,
+            ]);
+
+            $poUpdate = [
+                'Approval_Request_ID' => (int) $approvalReqId,
+            ];
+            if (\Schema::hasColumn('purchase_order', 'Approval_Status')) {
+                $poUpdate['Approval_Status'] = (string) ($approvalReq->Status ?? 'IN_PROGRESS');
+            }
+            DB::table('purchase_order')->where('ID', (int) $poId)->update($poUpdate);
+        }
+
         DB::commit();
 
         return response()->json([
-            'status'  => 'success',
-            'po_no'   => $poNo,
-            'message' => "PO Emergency {$poNo} berhasil diterbitkan!"
+            'status'              => 'success',
+            'po_no'               => $poNo,
+            'approval_request_id' => $approvalReqId,
+            'message'             => "PO Emergency {$poNo} berhasil diterbitkan dan dikirim ke antrean approval!"
         ]);
-    } catch (\Exception $e) {
+    } catch (\Throwable $e) {
         DB::rollBack();
         return response()->json([
             'status'  => 'error',
@@ -4323,6 +5100,9 @@ DB::table('purchase_order')->insert($poHeaderData);
         ], 500);
     }
 }
+
+
+
 
 public function mobileGoodReceivedPO(Request $request)
 {
