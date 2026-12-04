@@ -16,6 +16,7 @@
 
 <link rel="STYLESHEET" type="text/css" href="{{ asset('dhtmlx/dhtmlx.css') }}">
 <script src="{{ asset('dhtmlx/dhtmlx.js')}}"></script>
+<script src="{{ asset('js/dhtmlx-empty-state.js') }}"></script>
 
 
 

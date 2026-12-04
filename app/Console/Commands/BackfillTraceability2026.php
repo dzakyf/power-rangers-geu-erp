@@ -46,9 +46,11 @@ class BackfillTraceability2026 extends Command
         for ($m = 1; $m <= 12; $m++) {
             $start = sprintf('%d-%02d-01', self::YEAR, $m);
             $end = date('Y-m-t', strtotime($start));
-            $page = 1;
+            $offset = 0;
+            $limit = 100;
+            $page = 0;
             do {
-                $res = $client->suratJalan($page, 100, 'done', $start, $end);
+                $res = $client->suratJalan($offset, $limit, 'done', $start, $end);
                 $rows = $res['data'] ?? [];
                 foreach ($rows as $sj) {
                     $kode = $sj['kode'] ?? null;
@@ -62,9 +64,10 @@ class BackfillTraceability2026 extends Command
                             'pickup_id'   => $sj['pickup_id'] ?? null,
                         ]);
                 }
+                $offset += $limit;
                 $page++;
                 $hasNext = !empty($res['pagination']['has_next']);
-            } while ($hasNext && $page <= 100);
+            } while ($hasNext && $page < 100);
             $this->line("  {$start} .. {$end} done");
         }
         // propagate delivery site -> fragment site

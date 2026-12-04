@@ -16,6 +16,7 @@ class ShipmentCostAllocationController extends Controller
     public function index(Request $request)
     {
         $allocations = $this->filteredAllocationsQuery($request)
+            ->with('items')
             ->orderByDesc('id')
             ->get();
 
@@ -27,14 +28,29 @@ class ShipmentCostAllocationController extends Controller
             'total_cost_usd'   => round($allocations->sum('total_cost_usd'), 2),
             'total_cost_idr'   => round($allocations->sum('total_cost_idr'), 2),
             'total_volume_mt'  => round($allocations->sum('volume_mt'), 3),
+            'total_bc_qty'     => round($allocations->sum('bc_qty'), 3),
             'total_containers' => (int) $allocations->sum('container_count'),
             'freight_usd'      => round($allocations->sum('total_freight_usd'), 2),
             'trucking_usd'     => round($allocations->sum('total_trucking_usd'), 2),
             'surveyor_usd'     => round($allocations->sum('total_surveyor_usd'), 2),
             'port_usd'         => round($allocations->sum('total_port_usd'), 2),
+            'emkl_usd'         => round($allocations->sum('total_emkl_usd'), 2),
+            'flexibag_usd'     => round($allocations->sum('total_flexibag_usd'), 2),
+            'bl_fee_usd'       => round($allocations->sum('total_bl_fee_usd'), 2),
+            'bk_usd'           => round($allocations->sum('total_bk_usd'), 2),
+            'pe_bpdpks_usd'    => round($allocations->sum('total_pe_bpdpks_usd'), 2),
         ];
         $summary['avg_cost_per_mt_usd'] = $summary['total_volume_mt'] > 0
             ? round($summary['total_cost_usd'] / $summary['total_volume_mt'], 2)
+            : 0.0;
+        $summary['avg_cost_per_mt_idr'] = $summary['total_volume_mt'] > 0
+            ? round($summary['total_cost_idr'] / $summary['total_volume_mt'], 0)
+            : 0.0;
+        $summary['avg_cost_per_bc_qty_usd'] = $summary['total_bc_qty'] > 0
+            ? round($summary['total_cost_usd'] / $summary['total_bc_qty'], 2)
+            : 0.0;
+        $summary['avg_cost_per_bc_qty_idr'] = $summary['total_bc_qty'] > 0
+            ? round($summary['total_cost_idr'] / $summary['total_bc_qty'], 0)
             : 0.0;
 
         return view('cns.export.cost-allocation', [
@@ -126,6 +142,7 @@ class ShipmentCostAllocationController extends Controller
                 'order_no'              => $meta['order_no'] !== '-' ? $meta['order_no'] : null,
                 'default_exchange_rate' => (float) ($data['default_exchange_rate'] ?? 16000),
                 'volume_mt'             => (float) ($meta['volume_mt'] ?? 0),
+                'bc_qty'                => (float) ($meta['bc_qty'] ?? 0),
                 'container_count'       => (int) ($meta['containers'] ?? 0),
                 'status'                => CnsShipmentCostAllocation::STATUS_DRAFT,
                 'notes'                 => $data['notes'] ?? null,
@@ -161,6 +178,7 @@ class ShipmentCostAllocationController extends Controller
             $allocation->default_exchange_rate = (float) ($data['default_exchange_rate'] ?? $allocation->default_exchange_rate);
             if (!empty($meta)) {
                 $allocation->volume_mt = (float) ($meta['volume_mt'] ?? $allocation->volume_mt);
+                $allocation->bc_qty = (float) ($meta['bc_qty'] ?? $allocation->bc_qty);
                 $allocation->container_count = (int) ($meta['containers'] ?? $allocation->container_count);
             }
             $allocation->notes = $data['notes'] ?? null;
@@ -239,6 +257,7 @@ class ShipmentCostAllocationController extends Controller
     public function exportCsv(Request $request)
     {
         $allocations = $this->filteredAllocationsQuery($request)
+            ->with('items')
             ->orderByDesc('id')
             ->get();
         $metaMap = $this->getAllocationMetaMap($allocations);
@@ -258,14 +277,21 @@ class ShipmentCostAllocationController extends Controller
                 'Vessel',
                 'POD',
                 'Volume (MT)',
+                'Qty BC',
                 'Containers',
                 'Freight (USD)',
                 'Trucking (USD)',
                 'Surveyor (USD)',
                 'Port (USD)',
+                'EMKL (USD)',
+                'Flexibag (USD)',
+                'B/L Fee (USD)',
+                'BK (USD)',
+                'PE/BPDPKS (USD)',
                 'Total Cost (USD)',
                 'Total Cost (IDR)',
                 'Cost / MT (USD)',
+                'Cost / Qty BC (USD)',
                 'Cost / Container (USD)',
                 'Status',
             ]);
@@ -281,14 +307,21 @@ class ShipmentCostAllocationController extends Controller
                     $meta['vessel_name'] ?? '-',
                     $meta['pod'] ?? '-',
                     number_format((float) $row->volume_mt, 3, '.', ''),
+                    number_format((float) $row->bc_qty, 3, '.', ''),
                     (int) $row->container_count,
                     number_format((float) $row->total_freight_usd, 2, '.', ''),
                     number_format((float) $row->total_trucking_usd, 2, '.', ''),
                     number_format((float) $row->total_surveyor_usd, 2, '.', ''),
                     number_format((float) $row->total_port_usd, 2, '.', ''),
+                    number_format((float) $row->total_emkl_usd, 2, '.', ''),
+                    number_format((float) $row->total_flexibag_usd, 2, '.', ''),
+                    number_format((float) $row->total_bl_fee_usd, 2, '.', ''),
+                    number_format((float) $row->total_bk_usd, 2, '.', ''),
+                    number_format((float) $row->total_pe_bpdpks_usd, 2, '.', ''),
                     number_format((float) $row->total_cost_usd, 2, '.', ''),
                     number_format((float) $row->total_cost_idr, 0, '.', ''),
                     number_format((float) $row->cost_per_mt_usd, 2, '.', ''),
+                    number_format((float) $row->cost_per_bc_qty_usd, 2, '.', ''),
                     number_format((float) $row->cost_per_container_usd, 2, '.', ''),
                     $row->status,
                 ]);
@@ -331,11 +364,12 @@ class ShipmentCostAllocationController extends Controller
 
     private function validatePayload(Request $request, bool $requireBc = true): array
     {
+        $allowedCategories = implode(',', array_keys(CnsShipmentCostAllocation::CATEGORIES));
         $rules = [
             'default_exchange_rate' => 'required|numeric|min:1',
             'notes'                 => 'nullable|string|max:2000',
             'items'                 => 'nullable|array',
-            'items.*.category'      => 'required|in:freight,trucking,surveyor,port',
+            'items.*.category'      => "required|in:{$allowedCategories}",
             'items.*.description'   => 'required|string|max:255',
             'items.*.vendor_name'   => 'nullable|string|max:150',
             'items.*.reference_no'  => 'nullable|string|max:100',
@@ -386,12 +420,7 @@ class ShipmentCostAllocationController extends Controller
 
     private function emptyItemsByCategory(): array
     {
-        return [
-            'freight'  => [],
-            'trucking' => [],
-            'surveyor' => [],
-            'port'     => [],
-        ];
+        return array_fill_keys(array_keys(CnsShipmentCostAllocation::CATEGORIES), []);
     }
 
     private function getAllocationMetaMap($allocations): array
@@ -456,6 +485,7 @@ class ShipmentCostAllocationController extends Controller
                 'vessel_name' => $meta['vessel_name'] ?? '-',
                 'pod'         => $meta['pod'] ?? '-',
                 'volume_mt'   => $meta['volume_mt'] ?? 0.0,
+                'bc_qty'      => $meta['bc_qty'] ?? 0.0,
                 'containers'  => $meta['containers'] ?? 0,
             ];
         }
@@ -589,6 +619,7 @@ class ShipmentCostAllocationController extends Controller
                 'pod'         => $first->POD ?: ($si->POD ?? '-'),
                 'etd'         => $first->ATD ?: ($first->ETD ?: ($si->ETD ?? '-')),
                 'volume_mt'   => round($volumeMt, 4),
+                'bc_qty'      => round($qtyFallback, 4),
                 'containers'  => count($vsd['containers']),
             ];
         }

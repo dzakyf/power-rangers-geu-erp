@@ -70,4 +70,16 @@
         </form>
     </div>
 </div>
+
+<script>
+    $(function () {
+        if ($.fn.select2) {
+            $('#supplier_id').select2({
+                placeholder: '-- Pilih Entitas --',
+                allowClear: true,
+                width: '100%'
+            });
+        }
+    });
+</script>
 @endsection

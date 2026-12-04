@@ -74,6 +74,8 @@ class CnsPermissionService
         'SI00361' => 'supplier_sustainability_registry',
         'SI00362' => 'geolocation_supplier_mapping',
         'SI00364' => 'supplier_declaration_tracking',
+        'SI00365' => 'sustainability_risk_assessment',
+        'SI00366' => 'evidence_file_storage',
         'SI00358' => 'iscc_document_checklist',
         'SI00359' => 'iscc_audit_calendar',
         'SI00319' => 'purchase_request',

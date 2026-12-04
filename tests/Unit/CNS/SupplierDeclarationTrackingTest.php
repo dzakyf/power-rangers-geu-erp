@@ -14,148 +14,130 @@ class SupplierDeclarationTrackingTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
-        $dateFrom = date('Y-m-01');
-        $dateTo = date('Y-m-d');
-        Cache::forget(SupplierDeclarationTrackingController::PAGE_CACHE_KEY_PREFIX . md5(json_encode([1, 25, $dateFrom, $dateTo])));
-        Cache::forget(SupplierDeclarationTrackingController::INSTOCK_CACHE_KEY_PREFIX . md5($dateFrom . '|' . $dateTo));
-        Cache::forget(SupplierDeclarationTrackingController::DETAIL_CACHE_KEY_PREFIX . md5('101'));
+        Cache::flush();
     }
 
-    public function test_index_xml_groups_done_surat_jalan_by_supplier_and_uses_instock_qty()
+    public function test_index_xml_and_by_supplier_use_declaration_tracking_endpoint()
     {
         $dateFrom = date('Y-m-01');
         $dateTo = date('Y-m-d');
 
         $apipi = Mockery::mock(ApipiApiClient::class);
-        $apipi->shouldReceive('suratJalan')
+        $apipi->shouldReceive('declarationTracking')
             ->once()
-            ->with(1, 25, 'done', $dateFrom, $dateTo)
+            ->with($dateFrom, $dateTo, null, null, 1, 25)
             ->andReturn([
                 'data' => [
                     [
-                        'id' => 101,
-                        'kode' => 'SJ-2026-0101',
-                        'tgl' => '2026-11-28 10:00:00',
+                        'supplier_id'   => 26428,
                         'supplier_name' => 'PT Sumber Jelantah',
-                        'gudang_name' => 'Gudang Surabaya',
-                        'driver_name' => 'Budi',
-                        'fleet_plat' => 'L 1234 AB',
-                        'qty_real_kg' => 1500.5,
-                        'status' => 'done',
-                    ],
-                    [
-                        'id' => 103,
-                        'kode' => 'SJ-2026-0103',
-                        'tgl' => '2026-11-30 09:00:00',
-                        'supplier_name' => 'PT Sumber Jelantah',
-                        'gudang_name' => 'Gudang Surabaya',
-                        'driver_name' => 'Budi',
-                        'fleet_plat' => 'L 1234 AB',
-                        'qty_real_kg' => 500.0,
-                        'status' => 'done',
-                    ],
-                    [
-                        'id' => 102,
-                        'kode' => 'SJ-2026-0102',
-                        'tgl' => '2026-11-29',
-                        'supplier_name' => 'CV Mitra Oil',
-                        'gudang_name' => 'Gudang Medan',
-                        'driver_name' => 'Andi',
-                        'fleet_plat' => 'BK 5678 CD',
-                        'qty_real_kg' => 800,
-                        'status' => 'done',
-                    ],
-                    [
-                        'id' => 104,
-                        'kode' => 'SJ-2026-0104',
-                        'tgl' => '2026-11-29',
-                        'supplier_name' => 'PT Belum Done',
-                        'gudang_name' => 'Gudang Medan',
-                        'qty_real_kg' => 400,
-                        'status' => 'open',
-                    ],
-                    [
-                        'id' => 105,
-                        'kode' => 'SJ-2026-0105',
-                        'tgl' => '2026-11-29',
-                        'supplier_name' => 'PT Status Kosong',
-                        'gudang_name' => 'Gudang Medan',
-                        'qty_real_kg' => 300,
-                        'status' => null,
-                    ],
-                    [
-                        'id' => 106,
-                        'kode' => 'SJ-2026-0106',
-                        'tgl' => '2026-11-29',
-                        'supplier_name' => 'PT Deleted SJ',
-                        'gudang_name' => 'Gudang Medan',
-                        'qty_real_kg' => 900,
-                        'status' => 'done',
-                        'deleted_at' => '2026-11-30 00:00:00',
+                        'gudang_names'  => ['Gudang Surabaya'],
+                        'total_sj'      => 2,
+                        'total_qty_kg'  => 1850.75,
+                        'latest_tgl'    => '2026-11-30',
+                        'surat_jalan'   => [
+                            [
+                                'id'          => 101,
+                                'kode'        => 'SJ-2026-0101',
+                                'tgl'         => '2026-11-28',
+                                'gudang_name' => 'Gudang Surabaya',
+                                'driver_name' => 'Budi',
+                                'fleet_plat'  => 'L 1234 AB',
+                                'qty_real_kg' => 1350.75,
+                                'status'      => 'DONE',
+                            ],
+                            [
+                                'id'          => 103,
+                                'kode'        => 'SJ-2026-0103',
+                                'tgl'         => '2026-11-30',
+                                'gudang_name' => 'Gudang Surabaya',
+                                'driver_name' => 'Budi',
+                                'fleet_plat'  => 'L 1234 AB',
+                                'qty_real_kg' => 500.0,
+                                'status'      => 'DONE',
+                            ],
+                        ],
                     ],
                 ],
                 'pagination' => [
-                    'has_next' => true,
-                    'current_page' => 1,
-                    'total_pages' => 2,
+                    'has_next'      => true,
+                    'current_page'  => 1,
+                    'total_pages'   => 2,
                     'total_records' => 50,
                 ],
             ]);
 
-        $apipi->shouldReceive('allInstock')
+        $apipi->shouldReceive('declarationTracking')
             ->once()
-            ->with(50, $dateFrom)
+            ->with($dateFrom, $dateTo, 'PT Sumber Jelantah', null, 1, 25)
             ->andReturn([
-                // Header-only instock resolved via cachedInstockDetail(1)
-                ['id' => 1, 'kode' => 'INS-01', 'tgl' => $dateTo],
-                // Direct instock header with supplier_name
-                ['id' => 2, 'kode' => 'INS-02', 'tgl' => $dateTo, 'supplier_name' => 'CV Mitra Oil', 'total_qty' => 750.25],
-            ]);
-
-        $apipi->shouldReceive('cachedInstockDetail')
-            ->once()
-            ->with(1)
-            ->andReturn([
-                ['id' => 11, 'in_id' => 1, 'supplier_name' => 'PT Sumber Jelantah', 'quantity' => 1850.75, 'surat_jalan_id' => 101, 'deleted_at' => null],
-                ['id' => 12, 'in_id' => 1, 'supplier_name' => 'PT Sumber Jelantah', 'quantity' => 500.00, 'surat_jalan_id' => 101, 'deleted_at' => '2026-11-29 12:00:00'],
+                'data' => [
+                    [
+                        'supplier_id'   => 26428,
+                        'supplier_name' => 'PT Sumber Jelantah',
+                        'gudang_names'  => ['Gudang Surabaya'],
+                        'total_sj'      => 2,
+                        'total_qty_kg'  => 1850.75,
+                        'latest_tgl'    => '2026-11-30',
+                        'surat_jalan'   => [
+                            [
+                                'id'          => 101,
+                                'kode'        => 'SJ-2026-0101',
+                                'tgl'         => '2026-11-28',
+                                'gudang_name' => 'Gudang Surabaya',
+                                'driver_name' => 'Budi',
+                                'fleet_plat'  => 'L 1234 AB',
+                                'qty_real_kg' => 1350.75,
+                                'status'      => 'DONE',
+                            ],
+                            [
+                                'id'          => 103,
+                                'kode'        => 'SJ-2026-0103',
+                                'tgl'         => '2026-11-30',
+                                'gudang_name' => 'Gudang Surabaya',
+                                'driver_name' => 'Budi',
+                                'fleet_plat'  => 'L 1234 AB',
+                                'qty_real_kg' => 500.0,
+                                'status'      => 'DONE',
+                            ],
+                        ],
+                    ],
+                ],
+                'pagination' => ['has_next' => false, 'current_page' => 1, 'total_pages' => 1, 'total_records' => 1],
             ]);
 
         $controller = new SupplierDeclarationTrackingController($apipi);
 
         $res = $controller->indexXml(Request::create('/xml-cns-iscc-supplier-declaration-tracking', 'GET', [
-            'page' => 1,
-            'limit' => 25,
+            'offset' => 0,
+            'limit'  => 25,
         ]));
 
         $this->assertSame(200, $res->getStatusCode());
         $xml = (string) $res->getContent();
         $this->assertStringContainsString('total_count="50"', $xml);
         $this->assertStringContainsString('<userdata name="has_next">1</userdata>', $xml);
+        $this->assertStringContainsString('<userdata name="current_page">1</userdata>', $xml);
         $this->assertStringContainsString('<userdata name="total_pages">2</userdata>', $xml);
         $this->assertStringContainsString('<userdata name="total_records">50</userdata>', $xml);
-        $this->assertStringContainsString('<userdata name="row_count">2</userdata>', $xml);
+        $this->assertStringContainsString('<userdata name="row_count">1</userdata>', $xml);
         $this->assertStringContainsString('PT Sumber Jelantah', $xml);
-        $this->assertStringNotContainsString('PT Belum Done', $xml);
-        $this->assertStringNotContainsString('PT Status Kosong', $xml);
-        $this->assertStringNotContainsString('PT Deleted SJ', $xml);
-        // Uses instock qty (1,850.75), NOT qty_real_kg (2,000.50)
         $this->assertStringContainsString('1,850.75', $xml);
-        $this->assertStringNotContainsString('2,000.50', $xml);
-        $this->assertStringContainsString('750.25', $xml);
         $this->assertStringContainsString('openSupplierDeclarations(', $xml);
 
-        // bySupplier returns instock total_qty_kg
         $listRes = $controller->bySupplier(Request::create('/cns-iscc-supplier-declaration-tracking/by-supplier', 'GET', [
             'supplier' => 'PT Sumber Jelantah',
-            'page' => 1,
-            'limit' => 25,
+            'offset'   => 0,
+            'limit'    => 25,
         ]));
         $this->assertSame(200, $listRes->getStatusCode());
         $listData = json_decode((string) $listRes->getContent(), true);
         $this->assertSame(2, $listData['total_sj']);
         $this->assertSame(1850.75, (float) $listData['total_qty_kg']);
         $this->assertSame('SJ-2026-0103', $listData['surat_jalan'][0]['kode']);
+        $this->assertSame('Budi / L 1234 AB', $listData['surat_jalan'][0]['driver_plat']);
         $this->assertSame('SJ-2026-0101', $listData['surat_jalan'][1]['kode']);
+        $this->assertSame(1350.75, (float) $listData['surat_jalan'][1]['qty_real_kg']);
     }
 
     public function test_show_fetches_surat_jalan_detail_and_normalizes_iscc_declaration_payload()
@@ -184,6 +166,7 @@ class SupplierDeclarationTrackingTest extends TestCase
                         'supplier_gps' => '-7.321, 112.765',
                         'supplier_phone' => '08123456789',
                         'pic_name' => 'Budi Santoso',
+                        'karyawan' => 'Siti Aminah',
                         'kota_name' => 'Surabaya',
                         'provinsi_name' => 'Jawa Timur',
                         'wo_code' => 'WO-001',
@@ -210,7 +193,8 @@ class SupplierDeclarationTrackingTest extends TestCase
         $this->assertStringContainsString('Jl. Rungkut 1', $data['html']);
         $this->assertStringContainsString('-7.321, 112.765', $data['html']);
         $this->assertStringContainsString('08123456789', $data['html']);
-        $this->assertStringContainsString('Budi Santoso', $data['html']);
+        $this->assertStringContainsString('Siti Aminah', $data['html']);
+        $this->assertStringNotContainsString('Budi Santoso', $data['html']);
         $this->assertStringContainsString('PT Green Energi Utama', $data['html']);
         $this->assertStringContainsString('/101/download', $data['download_url']);
 
@@ -234,5 +218,114 @@ class SupplierDeclarationTrackingTest extends TestCase
         $this->assertSame(502, $res->getStatusCode());
         $data = json_decode((string) $res->getContent(), true);
         $this->assertStringContainsString('API timeout', $data['message']);
+    }
+
+    public function test_show_falls_back_to_apipi_suppliers_list_karyawan_when_detail_omits_karyawan()
+    {
+        $apipi = Mockery::mock(ApipiApiClient::class);
+        $apipi->shouldReceive('suratJalanDetail')
+            ->once()
+            ->with('102')
+            ->andReturn([
+                'header' => [
+                    'id' => 102,
+                    'kode' => 'SJ-2026-0102',
+                    'tgl' => '2026-11-29',
+                    'status' => 'done',
+                ],
+                'details' => [
+                    [
+                        'id' => 502,
+                        'supplier_id' => 20,
+                        'supplier_name' => 'Warung Mbak Yanti',
+                        'pic_name' => 'Budi Santoso',
+                        'qty_real_kg' => 100.0,
+                    ],
+                ],
+            ]);
+        $apipi->shouldReceive('suppliers')
+            ->once()
+            ->with(200, null, 'Warung Mbak Yanti')
+            ->andReturn([
+                'data' => [
+                    [
+                        'id' => 20,
+                        'name' => 'Warung Mbak Yanti',
+                        'karyawan' => 'Yanti',
+                    ],
+                ],
+            ]);
+
+        $controller = new SupplierDeclarationTrackingController($apipi);
+        $res = $controller->show('102', Request::create('/cns-iscc-supplier-declaration-tracking/102', 'GET', [
+            'gudang_name' => 'Gudang Medan',
+        ]));
+
+        $this->assertSame(200, $res->getStatusCode());
+        $data = json_decode((string) $res->getContent(), true);
+        $this->assertSame('Yanti', $data['declaration']['karyawan']);
+        $this->assertSame('Gudang Medan', $data['declaration']['gudang_name']);
+        $this->assertStringContainsString('Yanti', $data['html']);
+        $this->assertStringContainsString('Gudang Medan', $data['html']);
+        $this->assertStringContainsString('gudang_name=Gudang', $data['download_url']);
+        $this->assertStringNotContainsString('Budi Santoso', $data['html']);
+    }
+
+    public function test_index_xml_resolves_status_badge_from_apipi_surat_jalan()
+    {
+        $dateFrom = date('Y-m-01');
+        $dateTo = date('Y-m-d');
+
+        $apipi = Mockery::mock(ApipiApiClient::class);
+        $apipi->shouldReceive('declarationTracking')
+            ->once()
+            ->with($dateFrom, $dateTo, null, null, 1, 25)
+            ->andReturn([
+                'data' => [
+                    [
+                        'supplier_name' => 'Supplier Draft',
+                        'gudang_names'  => ['Gudang A'],
+                        'total_sj'      => 1,
+                        'total_qty_kg'  => 100,
+                        'latest_tgl'    => '2026-12-01',
+                        'surat_jalan'   => [
+                            ['id' => 1, 'status' => 'draft'],
+                        ],
+                    ],
+                    [
+                        'supplier_name' => 'Supplier Mixed',
+                        'gudang_names'  => ['Gudang B'],
+                        'total_sj'      => 2,
+                        'total_qty_kg'  => 200,
+                        'latest_tgl'    => '2026-12-02',
+                        'surat_jalan'   => [
+                            ['id' => 2, 'status' => 'draft'],
+                            ['id' => 3, 'status' => 'done'],
+                        ],
+                    ],
+                    [
+                        'supplier_name' => 'Supplier Top',
+                        'gudang_names'  => ['Gudang C'],
+                        'total_sj'      => 1,
+                        'total_qty_kg'  => 300,
+                        'latest_tgl'    => '2026-12-03',
+                        'status'        => 'cancelled',
+                        'surat_jalan'   => [],
+                    ],
+                ],
+                'pagination' => ['has_next' => false, 'current_page' => 1, 'total_pages' => 1, 'total_records' => 3],
+            ]);
+
+        $controller = new SupplierDeclarationTrackingController($apipi);
+        $res = $controller->indexXml(Request::create('/xml-cns-iscc-supplier-declaration-tracking', 'GET', [
+            'offset' => 0,
+            'limit'  => 25,
+        ]));
+
+        $this->assertSame(200, $res->getStatusCode());
+        $xml = (string) $res->getContent();
+        $this->assertStringContainsString('<cell>DRAFT</cell>', $xml);
+        $this->assertStringContainsString('<cell>DRAFT, DONE</cell>', $xml);
+        $this->assertStringContainsString('<cell>CANCELLED</cell>', $xml);
     }
 }

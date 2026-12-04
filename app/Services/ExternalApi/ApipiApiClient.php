@@ -82,12 +82,17 @@ class ApipiApiClient
     /* ----------------------------------------------------------- Endpoints */
 
     /** Cursor-paginated supplier list. @return array{data:array,next_cursor:?int,has_next:bool,total_records:int} */
-    public function suppliers(int $limit = 200, $cursor = null, ?string $search = null, ?string $jenis = null): array
+    public function suppliers(int $limit = 200, $cursor = null, ?string $search = null, ?string $jenis = null, array $filters = []): array
     {
         $q = ['limit' => $limit];
         if ($cursor !== null && $cursor !== '') { $q['cursor'] = $cursor; }
         if ($search !== null) { $q['search'] = $search; }
         if ($jenis !== null) { $q['jenis'] = $jenis; }
+        foreach ($filters as $key => $value) {
+            if ($value !== null && $value !== '') {
+                $q[$key] = $value;
+            }
+        }
 
         return $this->get('/api/suppliers', $q);
     }
@@ -97,10 +102,10 @@ class ApipiApiClient
         return $this->get('/api/suppliers/' . $id);
     }
 
-    /** Page-paginated work order list. */
-    public function workOrders(int $page = 1, int $limit = 100): array
+    /** Offset-paginated work order list. */
+    public function workOrders(int $offset = 0, int $limit = 100): array
     {
-        return $this->get('/api/work-orders', ['page' => $page, 'limit' => $limit]);
+        return $this->get('/api/work-orders', ['offset' => max(0, $offset), 'limit' => $limit]);
     }
 
     public function workOrder($id): array
@@ -108,10 +113,10 @@ class ApipiApiClient
         return $this->get('/api/work-orders/' . $id);
     }
 
-    /** Page-paginated surat jalan list. */
-    public function suratJalan(int $page = 1, int $limit = 100, ?string $status = null, ?string $dateFrom = null, ?string $dateTo = null): array
+    /** Offset-paginated surat jalan list. */
+    public function suratJalan(int $offset = 0, int $limit = 100, ?string $status = null, ?string $dateFrom = null, ?string $dateTo = null): array
     {
-        $q = ['page' => $page, 'limit' => $limit];
+        $q = ['offset' => max(0, $offset), 'limit' => $limit];
         if ($status !== null) { $q['status'] = $status; }
         if ($dateFrom !== null) { $q['date_from'] = $dateFrom; }
         if ($dateTo !== null) { $q['date_to'] = $dateTo; }
@@ -134,30 +139,28 @@ class ApipiApiClient
         return $this->get('/api-tms/surat-jalan/detail/' . $detailId . '/photos');
     }
 
-    /**
-     * Page-paginated instock header list.
-     */
-    public function allInstock(int $limit = 50, ?string $dateFrom = null, ?string $dateTo = null): array
+    /** Offset-paginated movement list. */
+    public function movements(int $offset = 0, int $limit = 100): array
     {
-        $q = ['page' => 1, 'limit' => $limit];
-        if ($dateFrom !== null && $dateFrom !== '') {
-            $q['date_from'] = $dateFrom;
-        }
-        if ($dateTo !== null && $dateTo !== '') {
-            $q['date_to'] = $dateTo;
-        }
+        return $this->get('/api-tms/movements', ['offset' => max(0, $offset), 'limit' => $limit]);
+    }
 
-        return $this->get('/api-tms/instock', $q);
+    public function movementDetail($id): array
+    {
+        return $this->get('/api-tms/movements/' . $id);
+    }
+
+    /** Offset-paginated CNS instock list. */
+    public function instock(int $offset = 0, int $limit = 100, array $filters = []): array
+    {
+        return $this->get('/api-cns/instock', array_merge($filters, ['offset' => max(0, $offset), 'limit' => $limit]));
     }
 
     public function instockDetail($id): array
     {
-        return $this->get('/api-tms/instock/' . $id);
+        return $this->get('/api-cns/instock/' . $id);
     }
 
-    /**
-     * Cached instock detail for supplier declaration aggregation.
-     */
     public function cachedInstockDetail($id): array
     {
         $key = 'apipi.instock.detail.' . $id;
@@ -166,21 +169,129 @@ class ApipiApiClient
             return $cached;
         }
 
-        $detail = $this->instockDetail($id);
-        Cache::put($key, $detail, now()->addMinutes(15));
-
-        return $detail;
+        $rows = $this->instockDetail($id);
+        Cache::put($key, $rows, now()->addDays(7));
+        return $rows;
     }
 
-    /** Page-paginated movement list. */
-    public function movements(int $page = 1, int $limit = 100): array
+    /** Offset-paginated CNS mutasi list. */
+    public function mutasi(int $offset = 0, int $limit = 100, array $filters = []): array
     {
-        return $this->get('/api-tms/movements', ['page' => $page, 'limit' => $limit]);
+        return $this->get('/api-cns/mutasi', array_merge($filters, ['offset' => max(0, $offset), 'limit' => $limit]));
     }
 
-    public function movementDetail($id): array
+    public function massBalance(string $month, $gudangId = null): array
     {
-        return $this->get('/api-tms/movements/' . $id);
+        $q = ['month' => $month];
+        if ($gudangId !== null && $gudangId !== '' && $gudangId !== 'all') {
+            $q['gudang_id'] = $gudangId;
+        }
+
+        return $this->get('/api-cns/mass-balance', $q);
+    }
+
+    public function massBalanceDetail($gudangId, string $month, int $page = 1, int $limit = 100): array
+    {
+        return $this->get('/api-cns/mass-balance/detail', [
+            'gudang_id' => $gudangId,
+            'month'     => $month,
+            'page'      => max(1, $page),
+            'limit'     => max(1, $limit),
+        ]);
+    }
+
+    public function sourcingContacts(?int $year = null, ?string $supplierName = null, ?string $jenis = null, int $page = 1, int $limit = 25): array
+    {
+        $q = ['page' => max(1, $page), 'limit' => max(1, $limit)];
+        if ($year !== null) { $q['year'] = $year; }
+        if ($supplierName !== null && $supplierName !== '') { $q['supplier_name'] = $supplierName; }
+        if ($jenis !== null && $jenis !== '') { $q['jenis'] = $jenis; }
+
+        return $this->get('/api-cns/sourcing-contact', $q);
+    }
+
+    public function declarationTracking(?string $dateFrom = null, ?string $dateTo = null, ?string $q = null, ?string $gudangName = null, int $page = 1, int $limit = 25): array
+    {
+        $params = ['page' => max(1, $page), 'limit' => max(1, $limit)];
+        if ($dateFrom !== null && $dateFrom !== '') { $params['date_from'] = $dateFrom; }
+        if ($dateTo !== null && $dateTo !== '') { $params['date_to'] = $dateTo; }
+        if ($q !== null && $q !== '') { $params['q'] = $q; }
+        if ($gudangName !== null && $gudangName !== '') { $params['gudang_name'] = $gudangName; }
+
+        return $this->get('/api-cns/declaration-tracking', $params);
+    }
+
+    public function allMovements(int $maxPages = 50): array
+    {
+        return $this->fetchAllPages(function (int $offset, int $limit) {
+            return $this->movements($offset, $limit);
+        }, $maxPages);
+    }
+
+    public function allInstock(int $maxPages = 50, ?string $stopBeforeDate = null): array
+    {
+        $all = [];
+        $offset = 0;
+        $limit = 100;
+        $pageCount = 0;
+
+        do {
+            $payload = $this->instock($offset, $limit);
+            $rows = isset($payload['data']) && is_array($payload['data']) ? $payload['data'] : $payload;
+            $oldestOnPage = null;
+
+            foreach ($rows as $row) {
+                if (!is_array($row) || trim((string) ($row['deleted_at'] ?? '')) !== '') {
+                    continue;
+                }
+                $all[] = $row;
+                $tgl = substr((string) ($row['tgl'] ?? ''), 0, 10);
+                if ($tgl !== '' && ($oldestOnPage === null || $tgl < $oldestOnPage)) {
+                    $oldestOnPage = $tgl;
+                }
+            }
+
+            if ($stopBeforeDate !== null && $oldestOnPage !== null && $oldestOnPage < $stopBeforeDate) {
+                break;
+            }
+
+            $hasNext = !empty($payload['pagination']['has_next']);
+            $offset += $limit;
+            $pageCount++;
+        } while ($hasNext && $pageCount < $maxPages);
+
+        return $all;
+    }
+
+    public function allMutasi(int $maxPages = 50): array
+    {
+        return $this->fetchAllPages(function (int $offset, int $limit) {
+            return $this->mutasi($offset, $limit);
+        }, $maxPages);
+    }
+
+    protected function fetchAllPages(callable $fetcher, int $maxPages = 50, int $limit = 100): array
+    {
+        $all = [];
+        $offset = 0;
+        $pageCount = 0;
+
+        do {
+            $payload = $fetcher($offset, $limit);
+            $rows = isset($payload['data']) && is_array($payload['data']) ? $payload['data'] : $payload;
+
+            foreach ($rows as $row) {
+                if (is_array($row) && trim((string) ($row['deleted_at'] ?? '')) === '') {
+                    $all[] = $row;
+                }
+            }
+
+            $hasNext = !empty($payload['pagination']['has_next']);
+            $offset += $limit;
+            $pageCount++;
+        } while ($hasNext && $pageCount < $maxPages);
+
+        return $all;
     }
 
     /**
@@ -189,10 +300,12 @@ class ApipiApiClient
     public function pelindoInboundMovements(): array
     {
         $matched = [];
-        $page = 1;
+        $offset = 0;
+        $limit = 100;
+        $pageCount = 0;
 
         do {
-            $payload = $this->movements($page, 100);
+            $payload = $this->movements($offset, $limit);
             $rows = isset($payload['data']) && is_array($payload['data']) ? $payload['data'] : $payload;
 
             foreach ($rows as $row) {
@@ -206,16 +319,17 @@ class ApipiApiClient
             }
 
             $hasNext = !empty($payload['pagination']['has_next']);
-            $page++;
-        } while ($hasNext && $page <= 20);
+            $offset += $limit;
+            $pageCount++;
+        } while ($hasNext && $pageCount < 20);
 
         return $matched;
     }
 
-    /** Page-paginated warehouse list. */
-    public function warehouses(int $page = 1, int $limit = 200, ?string $type = null, ?string $search = null): array
+    /** Offset-paginated warehouse list. */
+    public function warehouses(int $offset = 0, int $limit = 200, ?string $type = null, ?string $search = null): array
     {
-        $q = ['page' => $page, 'limit' => $limit];
+        $q = ['offset' => max(0, $offset), 'limit' => $limit];
         if ($type !== null && $type !== '') { $q['type'] = $type; }
         if ($search !== null && $search !== '') { $q['search'] = $search; }
 
@@ -232,9 +346,11 @@ class ApipiApiClient
         if (!is_array($all)) {
             try {
                 $all = [];
-                $page = 1;
+                $offset = 0;
+                $limit = 200;
+                $pageCount = 0;
                 do {
-                    $payload = $this->warehouses($page, 200);
+                    $payload = $this->warehouses($offset, $limit);
                     $rows = isset($payload['data']) && is_array($payload['data']) ? $payload['data'] : $payload;
                     foreach ($rows as $row) {
                         $isDeleted = !empty($row['deleted_at']) && trim((string) $row['deleted_at']) !== '';
@@ -243,8 +359,9 @@ class ApipiApiClient
                         }
                     }
                     $hasNext = !empty($payload['pagination']['has_next']);
-                    $page++;
-                } while ($hasNext && $page <= 20);
+                    $offset += $limit;
+                    $pageCount++;
+                } while ($hasNext && $pageCount < 20);
 
                 usort($all, function ($a, $b) {
                     return strnatcasecmp((string) ($a['name'] ?? ''), (string) ($b['name'] ?? ''));

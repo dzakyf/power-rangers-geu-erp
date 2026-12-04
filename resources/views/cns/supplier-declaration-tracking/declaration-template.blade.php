@@ -6,9 +6,9 @@
     $alamat = $d['alamat'] ?? '-';
     $gps = $d['gps'] ?? '-';
     $phone = $d['phone'] ?? '-';
-    $place = $d['place'] ?? 'Malang';
+    $place = $d['gudang_name'] ?? '-';
     $tanggal = $d['tanggal'] ?? '-';
-    $picName = $d['pic_name'] ?? '-';
+    $signatoryName = $d['karyawan'] ?? '-';
     $ttd = $d['ttd'] ?? null;
     $isFiveTons = !empty($d['is_five_tons']);
     $isAnimalOrigin = !empty($d['is_animal_origin']);
@@ -107,7 +107,7 @@
                 {{ $place }},<br>{{ $tanggal }}
             </td>
             <td style="border: 1px solid #222; border-top: none; padding: 14px 8px; width: 35%; text-align: center; vertical-align: middle;">
-                {{ $picName }}
+                {{ $signatoryName }}
             </td>
             <td style="border: 1px solid #222; border-top: none; padding: 8px; width: 35%; text-align: center; vertical-align: middle;">
                 @if(!empty($ttd))

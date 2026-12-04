@@ -102,6 +102,7 @@
                                     data-vessel="{{ $b['vessel_name'] }}"
                                     data-pod="{{ $b['pod'] }}"
                                     data-mt="{{ $b['volume_mt'] }}"
+                                    data-bc-qty="{{ $b['bc_qty'] }}"
                                     data-ctr="{{ $b['containers'] }}">
                                     {{ $b['bc_no'] }}{{ $b['si_no'] !== '-' ? ' (SI: ' . $b['si_no'] . ')' : '' }} — {{ $b['consignee'] }}
                                 </option>
@@ -122,14 +123,15 @@
             <div class="row mt-2 pt-2 border-top small text-muted">
                 <div class="col-md-3">Consignee: <strong id="info_consignee" class="text-dark">{{ $currentMeta['consignee'] ?? '-' }}</strong></div>
                 <div class="col-md-3">Vessel / POD: <strong id="info_vessel" class="text-dark">{{ ($currentMeta['vessel_name'] ?? '-') . ' / ' . ($currentMeta['pod'] ?? '-') }}</strong></div>
-                <div class="col-md-3">Volume (MT): <strong id="info_mt" class="text-dark">{{ $isEdit ? number_format((float) $allocation->volume_mt, 3) : '0.000' }}</strong> MT</div>
-                <div class="col-md-3">Containers: <strong id="info_ctr" class="text-dark">{{ $isEdit ? (int) $allocation->container_count : 0 }}</strong> Ctr</div>
+                <div class="col-md-2">Volume (MT): <strong id="info_mt" class="text-dark">{{ $isEdit ? number_format((float) $allocation->volume_mt, 3) : '0.000' }}</strong> MT</div>
+                <div class="col-md-2">Qty BC: <strong id="info_bc_qty" class="text-dark">{{ $isEdit ? number_format((float) $allocation->bc_qty, 3) : '0.000' }}</strong></div>
+                <div class="col-md-2">Containers: <strong id="info_ctr" class="text-dark">{{ $isEdit ? (int) $allocation->container_count : 0 }}</strong> Ctr</div>
             </div>
         </div>
     </div>
 
     <div class="row mb-3">
-        <div class="col-xl-3 col-md-6 mb-2">
+        <div class="col-xl col-md-6 mb-2">
             <div class="metric-card bg-card-navy">
                 <div class="metric-header">Total Cost (USD)</div>
                 <div class="metric-value">$ <span id="summary_total_usd">0.00</span></div>
@@ -137,7 +139,7 @@
                 <div class="metric-icon-box"><i class="fe fe-dollar-sign"></i></div>
             </div>
         </div>
-        <div class="col-xl-3 col-md-6 mb-2">
+        <div class="col-xl col-md-6 mb-2">
             <div class="metric-card bg-card-teal">
                 <div class="metric-header">Total Cost (IDR)</div>
                 <div class="metric-value">Rp <span id="summary_total_idr">0</span></div>
@@ -145,7 +147,15 @@
                 <div class="metric-icon-box"><i class="fe fe-credit-card"></i></div>
             </div>
         </div>
-        <div class="col-xl-3 col-md-6 mb-2">
+        <div class="col-xl col-md-6 mb-2">
+            <div class="metric-card bg-card-teal">
+                <div class="metric-header">Cost Allocation / Qty BC</div>
+                <div class="metric-value">$ <span id="summary_cost_bc_qty">0.00</span></div>
+                <div class="metric-sub">Total biaya / Qty BC</div>
+                <div class="metric-icon-box"><i class="fe fe-layers"></i></div>
+            </div>
+        </div>
+        <div class="col-xl col-md-6 mb-2">
             <div class="metric-card bg-card-orange">
                 <div class="metric-header">Cost / MT (USD)</div>
                 <div class="metric-value">$ <span id="summary_cost_mt">0.00</span></div>
@@ -153,7 +163,7 @@
                 <div class="metric-icon-box"><i class="fe fe-trending-up"></i></div>
             </div>
         </div>
-        <div class="col-xl-3 col-md-6 mb-2">
+        <div class="col-xl col-md-6 mb-2">
             <div class="metric-card bg-card-coral">
                 <div class="metric-header">Cost / Container (USD)</div>
                 <div class="metric-value">$ <span id="summary_cost_ctr">0.00</span></div>
@@ -261,7 +271,9 @@
 $(function () {
     var nextIndex = {{ $rowIndex }};
     var shipmentMt = {{ $isEdit ? (float) $allocation->volume_mt : 0 }};
+    var shipmentBcQty = {{ $isEdit ? (float) $allocation->bc_qty : 0 }};
     var shipmentCtr = {{ $isEdit ? (int) $allocation->container_count : 0 }};
+    var categoryKeys = @json(array_keys($categories));
 
     if ($.fn.select2 && $('.select2-bc').length) {
         $('.select2-bc').select2({ width: '100%' });
@@ -270,10 +282,12 @@ $(function () {
     $('#bc_no').on('change', function () {
         var opt = $(this).find(':selected');
         shipmentMt = parseFloat(opt.data('mt')) || 0;
+        shipmentBcQty = parseFloat(opt.data('bc-qty')) || 0;
         shipmentCtr = parseInt(opt.data('ctr'), 10) || 0;
         $('#info_consignee').text(opt.data('consignee') || '-');
         $('#info_vessel').text((opt.data('vessel') || '-') + ' / ' + (opt.data('pod') || '-'));
         $('#info_mt').text(shipmentMt.toFixed(3));
+        $('#info_bc_qty').text(shipmentBcQty.toFixed(3));
         $('#info_ctr').text(shipmentCtr);
         recalcAll();
     });
@@ -284,7 +298,8 @@ $(function () {
 
     function recalcAll() {
         var defaultRate = parseFloat($('#default_exchange_rate').val()) || 16000;
-        var catTotals = { freight: 0, trucking: 0, surveyor: 0, port: 0 };
+        var catTotals = {};
+        $.each(categoryKeys, function (_, k) { catTotals[k] = 0; });
         var grandUsd = 0;
         var grandIdr = 0;
 
@@ -315,6 +330,7 @@ $(function () {
 
         $('#summary_total_usd').text(fmtNum(grandUsd, 2));
         $('#summary_total_idr').text(fmtNum(grandIdr, 0));
+        $('#summary_cost_bc_qty').text(fmtNum(shipmentBcQty > 0 ? (grandUsd / shipmentBcQty) : 0, 2));
         $('#summary_cost_mt').text(fmtNum(shipmentMt > 0 ? (grandUsd / shipmentMt) : 0, 2));
         $('#summary_cost_ctr').text(fmtNum(shipmentCtr > 0 ? (grandUsd / shipmentCtr) : 0, 2));
     }

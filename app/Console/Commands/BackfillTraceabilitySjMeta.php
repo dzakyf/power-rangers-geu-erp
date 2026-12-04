@@ -30,9 +30,11 @@ class BackfillTraceabilitySjMeta extends Command
         for ($m = 1; $m <= 12; $m++) {
             $start = sprintf('%04d-%02d-01', $year, $m);
             $end   = date('Y-m-t', strtotime($start));
-            $page = 1;
+            $offset = 0;
+            $limit = 100;
+            $page = 0;
             do {
-                $res = $client->suratJalan($page, 100, 'done', $start, $end);
+                $res = $client->suratJalan($offset, $limit, 'done', $start, $end);
                 $rows = $res['data'] ?? [];
                 foreach ($rows as $sj) {
                     $kode = $sj['kode'] ?? null;
@@ -46,8 +48,9 @@ class BackfillTraceabilitySjMeta extends Command
                     $updatedDeliveries += $n;
                 }
                 $hasNext = !empty($res['pagination']['has_next']);
+                $offset += $limit;
                 $page++;
-            } while ($hasNext && $page <= 100);
+            } while ($hasNext && $page < 100);
             $this->line("  {$year}-" . str_pad($m, 2, '0', STR_PAD_LEFT) . " SJ meta done");
         }
         $this->info("Deliveries updated (driver/plat): {$updatedDeliveries}");

@@ -200,4 +200,17 @@
         </div>
     </div>
 </div>
+
+@if($canEdit)
+<script>
+    $(function () {
+        if ($.fn.select2) {
+            $('#supplier_id').select2({
+                placeholder: '-- Pilih Entitas --',
+                width: '100%'
+            });
+        }
+    });
+</script>
+@endif
 @endsection

@@ -72,6 +72,7 @@ class ShipmentCostAllocationTest extends TestCase
     {
         $alloc = (new CnsShipmentCostAllocation())->forceFill([
             'volume_mt'       => 100.0,
+            'bc_qty'          => 120.0,
             'container_count' => 2,
         ]);
 
@@ -80,6 +81,11 @@ class ShipmentCostAllocationTest extends TestCase
             (new CnsShipmentCostAllocationItem())->forceFill(['category' => 'trucking', 'amount_usd' => 500, 'amount_idr' => 8000000]),
             (new CnsShipmentCostAllocationItem())->forceFill(['category' => 'surveyor', 'amount_usd' => 300, 'amount_idr' => 4800000]),
             (new CnsShipmentCostAllocationItem())->forceFill(['category' => 'port', 'amount_usd' => 200, 'amount_idr' => 3200000]),
+            (new CnsShipmentCostAllocationItem())->forceFill(['category' => 'emkl', 'amount_usd' => 150, 'amount_idr' => 2400000]),
+            (new CnsShipmentCostAllocationItem())->forceFill(['category' => 'flexibag', 'amount_usd' => 250, 'amount_idr' => 4000000]),
+            (new CnsShipmentCostAllocationItem())->forceFill(['category' => 'bl_fee', 'amount_usd' => 50, 'amount_idr' => 800000]),
+            (new CnsShipmentCostAllocationItem())->forceFill(['category' => 'bk', 'amount_usd' => 100, 'amount_idr' => 1600000]),
+            (new CnsShipmentCostAllocationItem())->forceFill(['category' => 'pe_bpdpks', 'amount_usd' => 50, 'amount_idr' => 800000]),
         ]);
         $alloc->setRelation('items', $items);
         $alloc->recalculateTotals();
@@ -88,10 +94,49 @@ class ShipmentCostAllocationTest extends TestCase
         $this->assertEquals(500.0, $alloc->total_trucking_usd);
         $this->assertEquals(300.0, $alloc->total_surveyor_usd);
         $this->assertEquals(200.0, $alloc->total_port_usd);
-        $this->assertEquals(3000.0, $alloc->total_cost_usd);
-        $this->assertEquals(48000000.0, $alloc->total_cost_idr);
-        $this->assertEquals(30.0, $alloc->cost_per_mt_usd);
-        $this->assertEquals(1500.0, $alloc->cost_per_container_usd);
+        $this->assertEquals(150.0, $alloc->total_emkl_usd);
+        $this->assertEquals(250.0, $alloc->total_flexibag_usd);
+        $this->assertEquals(50.0, $alloc->total_bl_fee_usd);
+        $this->assertEquals(100.0, $alloc->total_bk_usd);
+        $this->assertEquals(50.0, $alloc->total_pe_bpdpks_usd);
+        $this->assertEquals(3600.0, $alloc->total_cost_usd);
+        $this->assertEquals(57600000.0, $alloc->total_cost_idr);
+        $this->assertEquals(36.0, $alloc->cost_per_mt_usd);
+        $this->assertEquals(1800.0, $alloc->cost_per_container_usd);
+        $this->assertEquals(30.0, $alloc->cost_per_bc_qty_usd);
+    }
+
+    public function test_format_index_display_adapts_to_item_currencies()
+    {
+        $idrAlloc = (new CnsShipmentCostAllocation())->forceFill([
+            'volume_mt'      => 100.0,
+            'bc_qty'         => 120.0,
+            'total_cost_usd' => 150.0,
+            'total_cost_idr' => 2400000.0,
+        ]);
+        $idrAlloc->setRelation('items', collect([
+            (new CnsShipmentCostAllocationItem())->forceFill(['category' => 'emkl', 'currency' => 'IDR', 'amount' => 2400000, 'amount_usd' => 150, 'amount_idr' => 2400000]),
+        ]));
+        $idrDisplay = $idrAlloc->formatIndexDisplay();
+        $this->assertSame('Rp 2.400.000', $idrDisplay['categories']['emkl']);
+        $this->assertSame('-', $idrDisplay['categories']['freight']);
+        $this->assertSame('Rp 24.000', $idrDisplay['cost_per_mt']);
+        $this->assertSame('Rp 20.000', $idrDisplay['cost_per_bc_qty']);
+
+        $mixedAlloc = (new CnsShipmentCostAllocation())->forceFill([
+            'volume_mt'      => 100.0,
+            'bc_qty'         => 100.0,
+            'total_cost_usd' => 300.0,
+            'total_cost_idr' => 4800000.0,
+        ]);
+        $mixedAlloc->setRelation('items', collect([
+            (new CnsShipmentCostAllocationItem())->forceFill(['category' => 'freight', 'currency' => 'USD', 'amount' => 200, 'amount_usd' => 200, 'amount_idr' => 3200000]),
+            (new CnsShipmentCostAllocationItem())->forceFill(['category' => 'freight', 'currency' => 'IDR', 'amount' => 1600000, 'amount_usd' => 100, 'amount_idr' => 1600000]),
+        ]));
+        $mixedDisplay = $mixedAlloc->formatIndexDisplay();
+        $this->assertSame('$200.00 / Rp 1.600.000', $mixedDisplay['categories']['freight']);
+        $this->assertSame('$3.00 / Rp 48.000', $mixedDisplay['cost_per_mt']);
+        $this->assertSame('$3.00 / Rp 48.000', $mixedDisplay['cost_per_bc_qty']);
     }
 
     public function test_full_cost_allocation_lifecycle_with_sqlite()
@@ -318,12 +363,19 @@ class ShipmentCostAllocationTest extends TestCase
             $table->decimal('total_trucking_usd', 18, 4)->default(0);
             $table->decimal('total_surveyor_usd', 18, 4)->default(0);
             $table->decimal('total_port_usd', 18, 4)->default(0);
+            $table->decimal('total_emkl_usd', 18, 4)->default(0);
+            $table->decimal('total_flexibag_usd', 18, 4)->default(0);
+            $table->decimal('total_bl_fee_usd', 18, 4)->default(0);
+            $table->decimal('total_bk_usd', 18, 4)->default(0);
+            $table->decimal('total_pe_bpdpks_usd', 18, 4)->default(0);
             $table->decimal('total_cost_usd', 18, 4)->default(0);
             $table->decimal('total_cost_idr', 20, 2)->default(0);
             $table->decimal('volume_mt', 18, 4)->default(0);
+            $table->decimal('bc_qty', 18, 4)->default(0);
             $table->integer('container_count')->default(0);
             $table->decimal('cost_per_mt_usd', 18, 4)->default(0);
             $table->decimal('cost_per_container_usd', 18, 4)->default(0);
+            $table->decimal('cost_per_bc_qty_usd', 18, 4)->default(0);
             $table->string('status', 20)->default('DRAFT');
             $table->text('notes')->nullable();
             $table->string('finalized_by')->nullable();
@@ -347,6 +399,19 @@ class ShipmentCostAllocationTest extends TestCase
             $table->decimal('amount_idr', 20, 2)->default(0);
             $table->string('notes', 255)->nullable();
             $table->timestamps();
+        });
+
+        Schema::create('user_logs', function (Blueprint $table) {
+            $table->integer('id', true);
+            $table->string('username', 150)->nullable();
+            $table->string('name', 255)->nullable();
+            $table->string('email', 255)->nullable();
+            $table->string('ip_address', 50)->nullable();
+            $table->string('method', 50)->nullable();
+            $table->string('url', 255)->nullable();
+            $table->string('user_agent', 255)->nullable();
+            $table->text('payload')->nullable();
+            $table->dateTime('created_date')->useCurrent();
         });
     }
 }

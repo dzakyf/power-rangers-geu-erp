@@ -277,7 +277,14 @@
                     </div>
                 </div>
 
-                <div class="cns-grid-wrapper">
+                <div class="cns-grid-wrapper" style="position: relative;">
+                    <div id="UpcomingGridLoading"
+                         style="display:none; position:absolute; inset:0; z-index:20; background:rgba(255,255,255,0.82); align-items:center; justify-content:center; flex-direction:column; gap:0.5rem;">
+                        <div class="spinner-border spinner-border-sm text-primary" role="status" aria-hidden="true"></div>
+                        <div id="UpcomingGridLoadingText" class="text-muted small font-weight-medium">
+                            Memuat data movements dari APIPI...
+                        </div>
+                    </div>
                     <div id="UpcomingGrid" class="cns-grid" style="width:100% !important; min-height:450px; height:450px; background-color:white; overflow:hidden;"></div>
                 </div>
                 <div id="upcomingEmptyNotice" class="alert alert-info mt-2 mb-0" style="display:none;"></div>
@@ -947,6 +954,10 @@
         var $btn = $('#btnRefreshUpcomingApi');
         var originalHtml = $btn.html();
         $btn.prop('disabled', true).html('<i class="fa fa-spinner fa-spin mr-1"></i> Memuat...');
+        $('#UpcomingGridLoadingText').text(forceRefresh === true
+            ? 'Menyegarkan data movements dari APIPI...'
+            : 'Memuat data movements dari APIPI...');
+        $('#UpcomingGridLoading').css('display', 'flex');
 
         $.ajax({
             url: url,
@@ -993,6 +1004,7 @@
             $('#upcomingErrorNotice').text(msg).show();
         }).always(function() {
             $btn.prop('disabled', false).html(originalHtml);
+            $('#UpcomingGridLoading').hide();
         });
     }
 

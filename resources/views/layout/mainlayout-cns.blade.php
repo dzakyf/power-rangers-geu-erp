@@ -209,11 +209,11 @@
                 var cls = 'bg-secondary text-white';
                 if (/\b(REJECTED|REJECT|CANCELLED|CANCELED|INACTIVE|CLOSED|VOID|FAILED|FAIL|DECLINED)\b/.test(upper)) {
                     cls = 'bg-danger text-white';
-                } else if (/\b(DRAFT|CREATED|PENDING|SUBMITTED|IN_PROGRESS|IN PROGRESS|WAITING|PARTIAL|ONGOING|PROCESS|REVIEW)\b/.test(upper)) {
+                } else if (/\b(DRAFT|CREATED|PENDING|SUBMITTED|IN_PROGRESS|IN PROGRESS|PROGRESS|WAITING|PARTIAL|ONGOING|PROCESS|REVIEW)\b/.test(upper)) {
                     cls = 'bg-warning text-dark';
                 } else if (/\b(APPROVED|ACTIVE|FINAL|COMPLETED|COMPLETE|OPEN|VERIFIED|DONE|RELEASED|CONFIRMED|PASSED|PASS|OK)\b/.test(upper)) {
                     cls = 'bg-success text-white';
-                } else if (/\b(POSTED|SENT|ISSUED|SHIPPED|DELIVERED)\b/.test(upper)) {
+                } else if (/\b(POSTED|SENT|ISSUED|SHIPPED|DELIVERED|PICKUP)\b/.test(upper)) {
                     cls = 'bg-info text-white';
                 }
                 var safe = raw.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');

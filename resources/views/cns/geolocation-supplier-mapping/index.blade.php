@@ -2,26 +2,45 @@
 
 @section('content-wrapper')
 @include('cns.partials.page-header', [
-    'title' => 'Geolocation Supplier Mapping',
+    'title' => 'Sourcing Contact',
     'breadcrumbs' => [
         ['label' => 'ISCC Sustainability'],
         ['label' => 'Sustainability'],
-        ['label' => 'Geolocation Supplier Mapping'],
+        ['label' => 'Sourcing Contact'],
     ],
 ])
 
 <div class="card cns-card">
     <div class="card-header d-flex justify-content-between align-items-center flex-wrap" style="gap: 0.5rem;">
-        <h5 class="card-title mb-0">Geolocation Supplier Mapping (Supplier Aktif)</h5>
+        <h5 class="card-title mb-0">Sourcing Contact</h5>
         <div class="d-flex align-items-center flex-wrap" style="gap: 0.5rem;">
+            <button type="button" id="btnDownloadExcel" class="btn btn-sm btn-success" onclick="downloadExcel()">Download Excel</button>
             <button type="button" class="btn btn-sm btn-outline-secondary" onclick="refreshCurrentPage(true)">Refresh</button>
         </div>
     </div>
     <div class="card-body">
         <div class="cns-filter-bar">
             <div>
-                <label for="filter_q" class="d-block mb-1"><small>Cari Supplier (APIPI)</small></label>
-                <input type="text" id="filter_q" value="" class="text-black form-control form-control-sm" placeholder="Nama / kata kunci supplier" style="min-width:260px;" />
+                <label for="filter_year" class="d-block mb-1"><small>Tahun</small></label>
+                <select id="filter_year" class="text-black form-control form-control-sm" style="width:100px;">
+                    @for ($y = (int) date('Y'); $y >= (int) date('Y') - 5; $y--)
+                        <option value="{{ $y }}" {{ $y === (int) date('Y') ? 'selected' : '' }}>{{ $y }}</option>
+                    @endfor
+                </select>
+            </div>
+            <div>
+                <label for="filter_q" class="d-block mb-1"><small>Supplier Name</small></label>
+                <input type="text" id="filter_q" value="" class="text-black form-control form-control-sm" placeholder="Nama supplier" style="min-width:220px;" />
+            </div>
+            <div>
+                <label for="filter_jenis" class="d-block mb-1"><small>Jenis</small></label>
+                <select id="filter_jenis" class="text-black form-control form-control-sm" style="min-width:170px;">
+                    <option value="">Semua</option>
+                    <option value="POO RETAIL">POO RETAIL</option>
+                    <option value="POO B2B CONTRACT">POO B2B CONTRACT</option>
+                    <option value="SUPPLIER">SUPPLIER</option>
+                    <option value="POO COMDEV">POO COMDEV</option>
+                </select>
             </div>
             <div class="d-flex align-items-end" style="gap: 0.5rem;">
                 <button type="button" onclick="resetAndLoad(false)" class="btn btn-sm btn-primary">Filter</button>
@@ -34,8 +53,15 @@
             </div>
         </div>
 
-        <div class="cns-grid-wrapper">
-            <div id="SupplierGeoGrid" class="cns-grid" style="width:100%;max-width:100%;height:400px;background-color:white;overflow:hidden"></div>
+        <div class="cns-grid-wrapper" style="position: relative;">
+            <div id="SupplierGeoLoading"
+                 style="display:none; position:absolute; inset:0; z-index:20; background:rgba(255,255,255,0.82); align-items:center; justify-content:center; flex-direction:column; gap:0.5rem;">
+                <div class="spinner-border spinner-border-sm text-primary" role="status" aria-hidden="true"></div>
+                <div id="SupplierGeoLoadingText" class="text-muted small font-weight-medium">
+                    Memuat data & lokasi supplier dari APIPI...
+                </div>
+            </div>
+            <div id="SupplierGeoGrid" class="cns-grid" style="width:100%;max-width:100%;height:460px;background-color:white;overflow:hidden"></div>
         </div>
 
         <div class="d-flex justify-content-between align-items-center flex-wrap mt-2 pt-2 border-top" style="gap: 0.5rem;">
@@ -84,35 +110,6 @@
     </div>
 </div>
 
-<style>
-    @keyframes cnsSkeletonPulse {
-        0%, 100% { opacity: 0.45; }
-        50% { opacity: 0.9; }
-    }
-    .cns-skeleton-row {
-        display: grid;
-        grid-template-columns: 55px 220px 120px 150px 140px 150px 1fr 120px 120px;
-        gap: 12px;
-        align-items: center;
-        padding: 10px 12px;
-        border-bottom: 1px solid #eef1f5;
-    }
-    .cns-skeleton-bar {
-        height: 12px;
-        border-radius: 4px;
-        background: #e2e8f0;
-        animation: cnsSkeletonPulse 1.2s ease-in-out infinite;
-    }
-    #SupplierGeoGrid.cns-grid-loading {
-        height: auto !important;
-        min-height: 260px;
-    }
-    #SupplierGeoGrid.cns-grid-loading .objbox {
-        height: auto !important;
-        min-height: 220px;
-    }
-</style>
-
 <script>
     var supplierMapInstance = null;
     var cursorStack = [null];
@@ -120,67 +117,24 @@
     var nextCursorValue = '';
     var hasNextPage = false;
 
-    function setGridLoading(isLoading) {
-        var $grid = $('#SupplierGeoGrid');
-        var $objbox = $grid.find('.objbox');
-        if (!$objbox.length) return;
-
-        $('#SupplierGeoSkeleton').remove();
-        if (!isLoading) {
-            $grid.removeClass('cns-grid-loading');
-            return;
+    function setGridLoading(isLoading, message) {
+        if (isLoading) {
+            $('#SupplierGeoLoadingText').text(message || 'Memuat data & lokasi supplier dari APIPI...');
+            $('#SupplierGeoLoading').css('display', 'flex');
+        } else {
+            $('#SupplierGeoLoading').hide();
         }
-
-        $grid.addClass('cns-grid-loading');
-        var rowsHtml = '';
-        for (var i = 0; i < 7; i++) {
-            rowsHtml += '<div class="cns-skeleton-row">'
-                + '<div class="cns-skeleton-bar" style="width:24px;margin:auto;"></div>'
-                + '<div class="cns-skeleton-bar" style="width:85%;"></div>'
-                + '<div class="cns-skeleton-bar" style="width:70%;"></div>'
-                + '<div class="cns-skeleton-bar" style="width:75%;"></div>'
-                + '<div class="cns-skeleton-bar" style="width:65%;"></div>'
-                + '<div class="cns-skeleton-bar" style="width:70%;"></div>'
-                + '<div class="cns-skeleton-bar" style="width:90%;"></div>'
-                + '<div class="cns-skeleton-bar" style="width:70%;margin-left:auto;"></div>'
-                + '<div class="cns-skeleton-bar" style="width:70%;margin-left:auto;"></div>'
-                + '</div>';
-        }
-        $objbox.append('<div id="SupplierGeoSkeleton">' + rowsHtml + '</div>');
     }
 
     SupplierGeoGrid = new dhtmlXGridObject('SupplierGeoGrid');
     SupplierGeoGrid.setImagePath("./dhtmlx/imgs/");
-    SupplierGeoGrid.setHeader("No,Supplier Name,Jenis,Gudang,Kota,Provinsi,Alamat,Latitude,Longitude");
-    SupplierGeoGrid.setInitWidths("55,220,120,150,140,150,*,120,120");
-    SupplierGeoGrid.setColAlign("center,left,left,left,left,left,left,right,right");
-    SupplierGeoGrid.setColSorting("na,na,na,na,na,na,na,na,na");
-    SupplierGeoGrid.setColTypes("ron,ro,ro,ro,ro,ro,ro,ro,ro");
-    SupplierGeoGrid.enableAutoHeight(true, 420);
+    SupplierGeoGrid.setHeader("Individual Certification,Certificate ID,Site Name,Address,Post Code,City,Country,Latitude,Longitude,Legal Type,Scope of Sourcing Contract,Outgoing Material,Date of Adding,Maximum,Renewable,Measuring");
+    SupplierGeoGrid.setInitWidths("140,120,220,260,100,140,100,120,120,120,180,260,110,95,95,95");
+    SupplierGeoGrid.setColAlign("center,left,left,left,center,left,left,right,right,left,left,left,center,right,right,center");
+    SupplierGeoGrid.setColSorting("na,na,na,na,na,na,na,na,na,na,na,na,na,na,na,na");
+    SupplierGeoGrid.setColTypes("ro,ro,ro,ro,ro,ro,ro,ro,ro,ro,ro,ro,ro,ron,ron,ro");
     SupplierGeoGrid.enableMultiline(true);
     SupplierGeoGrid.setSkin("dhx_skyblue");
-    SupplierGeoGrid.attachEvent("onXLS", function () {
-        setGridLoading(true);
-    });
-    SupplierGeoGrid.attachEvent("onXLE", function () {
-        setGridLoading(false);
-        SupplierGeoGrid.setSizes();
-        updateViewMapButtonState(null);
-
-        var errMsg = SupplierGeoGrid.getUserData('', 'error') || '';
-        if (errMsg) {
-            swal('Error', 'Gagal mengambil data supplier dari APIPI: ' + errMsg, 'error');
-        }
-
-        nextCursorValue = SupplierGeoGrid.getUserData('', 'next_cursor') || '';
-        hasNextPage = (SupplierGeoGrid.getUserData('', 'has_next') === '1') && nextCursorValue !== '';
-        var totalRecords = SupplierGeoGrid.getUserData('', 'total_records') || '0';
-        var rowCount = SupplierGeoGrid.getUserData('', 'row_count') || '0';
-
-        $('#btnCursorPrev').prop('disabled', currentPageIndex <= 0);
-        $('#btnCursorNext').prop('disabled', !hasNextPage);
-        $('#cursor_info').text('Halaman ' + (currentPageIndex + 1) + ' (' + rowCount + ' aktif ditampilkan | Total APIPI: ' + totalRecords + ')');
-    });
     SupplierGeoGrid.attachEvent("onRowSelect", function (rowId) {
         updateViewMapButtonState(rowId);
     });
@@ -190,13 +144,45 @@
     });
     SupplierGeoGrid.init();
 
+    function parseXmlUserData(xml) {
+        var meta = {};
+        try {
+            var doc = new DOMParser().parseFromString(xml, 'text/xml');
+            var nodes = doc.querySelectorAll('rows > userdata');
+            for (var i = 0; i < nodes.length; i++) {
+                var key = nodes[i].getAttribute('name');
+                if (key) meta[key] = (nodes[i].textContent || '').trim();
+            }
+        } catch (e) {}
+        return meta;
+    }
+
+    function applyPaginationMeta(meta) {
+        var errMsg = meta.error || '';
+        if (errMsg) {
+            swal('Error', 'Gagal mengambil data supplier dari APIPI: ' + errMsg, 'error');
+        }
+
+        nextCursorValue = meta.next_cursor || '';
+        hasNextPage = (meta.has_next === '1') && nextCursorValue !== '';
+        var totalPages = meta.total_pages || '1';
+        var totalRecords = meta.total_records || '0';
+        var rowCount = meta.row_count || '0';
+
+        $('#btnCursorPrev').prop('disabled', currentPageIndex <= 0);
+        $('#btnCursorNext').prop('disabled', !hasNextPage);
+        $('#cursor_info').text('Halaman ' + (currentPageIndex + 1) + ' dari ' + totalPages + ' (' + rowCount + ' aktif ditampilkan | Total APIPI: ' + totalRecords + ')');
+    }
+
     function loadCursorPage(forceRefresh) {
         var limit = parseInt($('#cursor_limit').val(), 10) || 25;
         var cursor = cursorStack[currentPageIndex];
         var q = new URLSearchParams();
         q.append('limit', limit);
         q.append('posStart', currentPageIndex * limit);
+        q.append('year', $('#filter_year').val() || '');
         q.append('q', $('#filter_q').val() || '');
+        q.append('jenis', $('#filter_jenis').val() || '');
         if (cursor !== null && cursor !== undefined && cursor !== '') {
             q.append('cursor', cursor);
         }
@@ -204,8 +190,25 @@
             q.append('refresh', '1');
         }
 
-        SupplierGeoGrid.clearAll();
-        SupplierGeoGrid.load('xml-cns-iscc-supplier-geolocation?' + q.toString(), 'xml');
+        setGridLoading(true, forceRefresh
+            ? 'Menyegarkan data & lokasi supplier dari APIPI...'
+            : 'Memuat data & lokasi supplier dari APIPI...');
+        $.ajax({
+            url: 'xml-cns-iscc-supplier-geolocation?' + q.toString(),
+            method: 'GET',
+            dataType: 'text'
+        }).done(function (xml) {
+            SupplierGeoGrid.clearAll();
+            SupplierGeoGrid.parse(xml);
+            SupplierGeoGrid.setSizes();
+            updateViewMapButtonState(null);
+            applyPaginationMeta(parseXmlUserData(xml));
+        }).fail(function () {
+            SupplierGeoGrid.clearAll();
+            applyPaginationMeta({ error: 'Gagal menghubungi server.' });
+        }).always(function () {
+            setGridLoading(false);
+        });
     }
 
     function resetAndLoad(forceRefresh) {
@@ -216,6 +219,49 @@
 
     function refreshCurrentPage(forceRefresh) {
         loadCursorPage(!!forceRefresh);
+    }
+
+    function downloadExcel() {
+        var $btn = $('#btnDownloadExcel');
+        if ($btn.prop('disabled')) return;
+
+        var q = new URLSearchParams();
+        q.append('year', $('#filter_year').val() || '');
+        q.append('q', $('#filter_q').val() || '');
+        q.append('jenis', $('#filter_jenis').val() || '');
+
+        $btn.prop('disabled', true).html('<span class="spinner-border spinner-border-sm" role="status" aria-hidden="true"></span>&nbspDownloading...');
+
+        fetch('export-cns-iscc-supplier-geolocation?' + q.toString(), { credentials: 'same-origin' })
+            .then(function (res) {
+                if (!res.ok) {
+                    return res.text().then(function (msg) {
+                        throw new Error(msg || 'Gagal mengunduh file Excel.');
+                    });
+                }
+                var disp = res.headers.get('Content-Disposition') || '';
+                var match = disp.match(/filename="?([^";]+)"?/i);
+                var filename = match ? match[1] : 'Sourcing_Contact.xlsx';
+                return res.blob().then(function (blob) {
+                    return { blob: blob, filename: filename };
+                });
+            })
+            .then(function (result) {
+                var url = window.URL.createObjectURL(result.blob);
+                var a = document.createElement('a');
+                a.href = url;
+                a.download = result.filename;
+                document.body.appendChild(a);
+                a.click();
+                a.remove();
+                window.URL.revokeObjectURL(url);
+            })
+            .catch(function (err) {
+                swal('Error', err.message || 'Gagal mengunduh file Excel.', 'error');
+            })
+            .finally(function () {
+                $btn.prop('disabled', false).text('Download Excel');
+            });
     }
 
     function nextCursorPage() {
@@ -236,7 +282,9 @@
     }
 
     function resetFilters() {
+        $('#filter_year').val('{{ date('Y') }}');
         $('#filter_q').val('');
+        $('#filter_jenis').val('');
         resetAndLoad(false);
     }
 
@@ -247,6 +295,9 @@
             e.preventDefault();
             resetAndLoad(false);
         }
+    });
+    $('#filter_year, #filter_jenis').on('change', function () {
+        resetAndLoad(false);
     });
 
     $(window).on('resize', function () {
@@ -317,23 +368,25 @@
             return;
         }
 
-        var name = SupplierGeoGrid.cells(rowId, 1).getValue() || 'Supplier';
-        var kota = SupplierGeoGrid.cells(rowId, 4).getValue() || '';
-        var provinsi = SupplierGeoGrid.cells(rowId, 5).getValue() || '';
-        var alamat = SupplierGeoGrid.cells(rowId, 6).getValue() || '-';
-        var lat = parseFloat(SupplierGeoGrid.cells(rowId, 7).getValue());
-        var lng = parseFloat(SupplierGeoGrid.cells(rowId, 8).getValue());
+        var name = SupplierGeoGrid.cells(rowId, 2).getValue() || 'Supplier';
+        var alamat = SupplierGeoGrid.cells(rowId, 3).getValue() || '-';
+        var kota = SupplierGeoGrid.cells(rowId, 5).getValue() || '';
+        var country = SupplierGeoGrid.cells(rowId, 6).getValue() || '';
+        var latText = String(SupplierGeoGrid.cells(rowId, 7).getValue() || '').trim();
+        var lngText = String(SupplierGeoGrid.cells(rowId, 8).getValue() || '').trim();
+        var lat = parseFloat(latText);
+        var lng = parseFloat(lngText);
 
         if (isNaN(lat) || isNaN(lng)) {
             swal('Peringatan', 'Koordinat lat/long tidak tersedia untuk supplier ini.', 'warning');
             return;
         }
 
-        var region = [kota, provinsi].filter(Boolean).join(', ');
+        var region = [kota, country].filter(Boolean).join(', ');
         $('#supplierMapModalLabel').text(name);
         $('#supplierMapModalSubtitle').text(region);
         $('#supplierMapModalAddress').text(alamat);
-        $('#supplierMapModalCoords').text('Lat: ' + lat + ' | Long: ' + lng);
+        $('#supplierMapModalCoords').text('Lat: ' + latText + ' | Long: ' + lngText);
 
         toggleSupplierMapModal(true);
 
@@ -351,7 +404,7 @@
 
                 var popupHtml = '<strong>' + escapeHtml(name) + '</strong>'
                     + (alamat && alamat !== '-' ? '<br>' + escapeHtml(alamat) : '')
-                    + '<br><small>Lat: ' + lat + ', Long: ' + lng + '</small>';
+                    + '<br><small>Lat: ' + escapeHtml(latText) + ', Long: ' + escapeHtml(lngText) + '</small>';
 
                 L.marker([lat, lng])
                     .addTo(supplierMapInstance)

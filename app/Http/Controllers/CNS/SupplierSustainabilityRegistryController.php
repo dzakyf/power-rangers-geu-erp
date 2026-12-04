@@ -4,16 +4,15 @@ namespace App\Http\Controllers\CNS;
 
 use App\Http\Controllers\Controller;
 use App\Services\ExternalApi\ApipiApiClient;
-use App\Support\DhtmlxGridPagination;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
 
 class SupplierSustainabilityRegistryController extends Controller
 {
-    public const CACHE_KEY = 'cns.iscc_certified_suppliers.v1';
     private const CACHE_TTL_SECONDS = 300;
-    private const MAX_PAGES = 500;
+    private const DEFAULT_LIMIT = 25;
+    private const MAX_LIMIT = 100;
 
     /** @var ApipiApiClient */
     private $apipi;
@@ -25,70 +24,36 @@ class SupplierSustainabilityRegistryController extends Controller
 
     public function index()
     {
-        $suppliers = [];
-        $apiError = null;
-
-        try {
-            $suppliers = $this->getCertifiedSuppliers(false);
-        } catch (\Throwable $e) {
-            Log::warning('Failed to load APIPI certified suppliers on index', ['error' => $e->getMessage()]);
-            $apiError = 'Gagal mengambil data supplier dari APIPI: ' . $e->getMessage();
-        }
-
-        $gudangOptions = $this->extractDistinctOptions($suppliers, 'gudang_name');
-        $provinsiOptions = $this->extractDistinctOptions($suppliers, 'provinsi_name');
-
-        return view('cns.supplier-sustainability-registry.index', [
-            'gudangOptions'   => $gudangOptions,
-            'provinsiOptions' => $provinsiOptions,
-            'apiError'        => $apiError,
-        ]);
+        return view('cns.supplier-sustainability-registry.index');
     }
 
     public function indexXml(Request $request)
     {
         $forceRefresh = $request->boolean('refresh');
+        $limit = max(1, min(self::MAX_LIMIT, (int) $request->query('limit', self::DEFAULT_LIMIT)));
+        $cursor = $request->query('cursor');
+        $cursor = ($cursor !== null && $cursor !== '') ? $cursor : null;
+        $search = trim((string) $request->query('q', ''));
+        $searchParam = $search !== '' ? $search : null;
+        $gudang = trim((string) $request->query('gudang_name', ''));
+        $provinsi = trim((string) $request->query('provinsi_name', ''));
+        $posStart = max(0, (int) $request->query('posStart', 0));
 
         try {
-            $suppliers = $this->getCertifiedSuppliers($forceRefresh);
+            $pageData = $this->fetchCursorPage($limit, $cursor, $searchParam, $gudang, $provinsi, $forceRefresh);
         } catch (\Throwable $e) {
-            Log::warning('Failed to load APIPI certified suppliers XML', ['error' => $e->getMessage()]);
-            return DhtmlxGridPagination::response(0, 0, '', ['error' => $e->getMessage()]);
+            Log::warning('Failed to load APIPI certified suppliers cursor page', ['error' => $e->getMessage()]);
+            return response(
+                '<?xml version="1.0" encoding="UTF-8"?><rows total_count="0" pos="0"><userdata name="error">' . e($e->getMessage()) . '</userdata></rows>',
+                200,
+                ['Content-Type' => 'text/xml; charset=UTF-8']
+            );
         }
 
-        $filtered = $this->applyFilters($suppliers, $request);
-
-        $sortMap = [
-            1 => 'name',
-            2 => 'jenis',
-            3 => 'gudang_name',
-            4 => 'kota_name',
-            5 => 'provinsi_name',
-            6 => 'alamat',
-            7 => 'phone',
-            8 => 'is_iscc_certified',
-        ];
-
-        $sortCallback = null;
-        if ($request->filled('sort_col')) {
-            $colIdx = (int) $request->query('sort_col');
-            $dir = strtolower((string) $request->query('sort_dir', 'asc')) === 'desc' ? -1 : 1;
-            if (isset($sortMap[$colIdx])) {
-                $field = $sortMap[$colIdx];
-                $sortCallback = function ($a, $b) use ($field, $dir) {
-                    return strcasecmp((string) ($a[$field] ?? ''), (string) ($b[$field] ?? '')) * $dir;
-                };
-            }
-        }
-
-        $paginated = DhtmlxGridPagination::paginateCollection($filtered, $request, [
-            'sort_callback' => $sortCallback,
-        ]);
-
-        $nomor = $paginated['posStart'] + 1;
+        $nomor = $posStart + 1;
         $bodyXml = '';
 
-        foreach ($paginated['rows'] as $row) {
+        foreach ($pageData['rows'] as $row) {
             $rowId = $row['id'] !== '' ? $row['id'] : ('row-' . $nomor);
             $alamat = $this->resolveSupplierAlamat($row['id'], $row['alamat'], $forceRefresh);
 
@@ -105,7 +70,84 @@ class SupplierSustainabilityRegistryController extends Controller
             $bodyXml .= '</row>';
         }
 
-        return DhtmlxGridPagination::response($paginated['total'], $paginated['posStart'], $bodyXml);
+        $xml = '<?xml version="1.0" encoding="UTF-8"?>'
+            . '<rows total_count="' . (int) $pageData['total_records'] . '" pos="0">'
+            . '<userdata name="next_cursor">' . e((string) ($pageData['next_cursor'] ?? '')) . '</userdata>'
+            . '<userdata name="has_next">' . ($pageData['has_next'] ? '1' : '0') . '</userdata>'
+            . '<userdata name="total_pages">' . (int) $pageData['total_pages'] . '</userdata>'
+            . '<userdata name="total_records">' . (int) $pageData['total_records'] . '</userdata>'
+            . '<userdata name="row_count">' . count($pageData['rows']) . '</userdata>'
+            . $bodyXml
+            . '</rows>';
+
+        return response($xml, 200, ['Content-Type' => 'text/xml; charset=UTF-8']);
+    }
+
+    /**
+     * Fetch one cursor page of ISCC-certified suppliers from /api/suppliers.
+     *
+     * @return array{rows:array,next_cursor:mixed,has_next:bool,total_records:int}
+     */
+    private function fetchCursorPage(
+        int $limit,
+        $cursor,
+        ?string $search,
+        string $gudang,
+        string $provinsi,
+        bool $forceRefresh
+    ): array {
+        $filters = ['is_iscc_certified' => 1];
+        if ($gudang !== '') {
+            $filters['gudang_name'] = $gudang;
+        }
+        if ($provinsi !== '') {
+            $filters['provinsi_name'] = $provinsi;
+        }
+
+        $cacheKey = 'cns.iscc_certified_suppliers_page.' . md5(json_encode([$limit, $cursor, $search, $filters]));
+        if ($forceRefresh) {
+            Cache::forget($cacheKey);
+        }
+
+        return Cache::remember($cacheKey, self::CACHE_TTL_SECONDS, function () use ($limit, $cursor, $search, $filters) {
+            $res = $this->apipi->suppliers($limit, $cursor, $search, null, $filters);
+            $rawRows = is_array($res['data'] ?? null) ? $res['data'] : [];
+            $certified = [];
+
+            foreach ($rawRows as $row) {
+                if (!is_array($row)) {
+                    continue;
+                }
+                $flag = $row['is_iscc_certified'] ?? null;
+                if ($flag === 1 || $flag === '1' || $flag === true) {
+                    $certified[] = [
+                        'id'                => (string) ($row['id'] ?? ''),
+                        'name'              => (string) ($row['name'] ?? ''),
+                        'jenis'             => (string) ($row['jenis'] ?? ''),
+                        'gudang_name'       => (string) ($row['gudang_name'] ?? ''),
+                        'kota_name'         => (string) ($row['kota_name'] ?? ''),
+                        'provinsi_name'     => (string) ($row['provinsi_name'] ?? ''),
+                        'alamat'            => (string) ($row['alamat'] ?? ''),
+                        'phone'             => (string) ($row['phone'] ?? ''),
+                        'is_iscc_certified' => 1,
+                    ];
+                }
+            }
+
+            $pg = is_array($res['pagination'] ?? null) ? $res['pagination'] : [];
+            $nextCursor = $pg['next_cursor'] ?? ($res['next_cursor'] ?? null);
+            $hasNext = (!empty($pg['has_next']) || !empty($res['has_next'])) && $nextCursor !== null && $nextCursor !== '';
+            $totalRecords = (int) ($pg['total_records'] ?? ($pg['total'] ?? ($res['total_records'] ?? count($certified))));
+            $totalPages = (int) ($pg['total_pages'] ?? ($limit > 0 && $totalRecords > 0 ? ceil($totalRecords / $limit) : 1));
+
+            return [
+                'rows'          => $certified,
+                'next_cursor'   => $nextCursor,
+                'has_next'      => $hasNext,
+                'total_pages'   => max(1, $totalPages),
+                'total_records' => max(count($certified), $totalRecords),
+            ];
+        });
     }
 
     /**
@@ -134,128 +176,5 @@ class SupplierSustainabilityRegistryController extends Controller
                 return '';
             }
         });
-    }
-
-    /**
-     * Fetch all suppliers from APIPI, filter is_iscc_certified = 1, and cache briefly.
-     */
-    private function getCertifiedSuppliers(bool $forceRefresh = false): array
-    {
-        if ($forceRefresh) {
-            Cache::forget(self::CACHE_KEY);
-        }
-
-        return Cache::remember(self::CACHE_KEY, self::CACHE_TTL_SECONDS, function () {
-            $certified = [];
-            $cursor = null;
-            $page = 0;
-
-            do {
-                $res = $this->apipi->suppliers(200, $cursor);
-                $rows = is_array($res['data'] ?? null) ? $res['data'] : [];
-
-                foreach ($rows as $row) {
-                    if (!is_array($row)) {
-                        continue;
-                    }
-                    $flag = $row['is_iscc_certified'] ?? null;
-                    if ($flag === 1 || $flag === '1' || $flag === true) {
-                        $certified[] = [
-                            'id'                => (string) ($row['id'] ?? ''),
-                            'name'              => (string) ($row['name'] ?? ''),
-                            'jenis'             => (string) ($row['jenis'] ?? ''),
-                            'gudang_name'       => (string) ($row['gudang_name'] ?? ''),
-                            'kota_name'         => (string) ($row['kota_name'] ?? ''),
-                            'provinsi_name'     => (string) ($row['provinsi_name'] ?? ''),
-                            'alamat'            => (string) ($row['alamat'] ?? ''),
-                            'phone'             => (string) ($row['phone'] ?? ''),
-                            'is_iscc_certified' => 1,
-                        ];
-                    }
-                }
-
-                $cursor = $res['next_cursor'] ?? null;
-                $hasNext = !empty($res['has_next']) && $cursor !== null && $cursor !== '';
-                $page++;
-            } while ($hasNext && $page < self::MAX_PAGES);
-
-            return $certified;
-        });
-    }
-
-    private function applyFilters(array $suppliers, Request $request): array
-    {
-        $q = mb_strtolower(trim((string) $request->query('q', '')));
-        $gudang = trim((string) $request->query('gudang_name', ''));
-        $provinsi = trim((string) $request->query('provinsi_name', ''));
-        $gridFilters = $request->query('filter', []);
-
-        $colFilterMap = [
-            1 => 'name',
-            2 => 'jenis',
-            3 => 'gudang_name',
-            4 => 'kota_name',
-            5 => 'provinsi_name',
-            6 => 'alamat',
-            7 => 'phone',
-        ];
-
-        return array_values(array_filter($suppliers, function ($row) use ($q, $gudang, $provinsi, $gridFilters, $colFilterMap) {
-            if ($gudang !== '' && strcasecmp($row['gudang_name'], $gudang) !== 0) {
-                return false;
-            }
-
-            if ($provinsi !== '' && strcasecmp($row['provinsi_name'], $provinsi) !== 0) {
-                return false;
-            }
-
-            if ($q !== '') {
-                $haystack = mb_strtolower(implode(' ', [
-                    $row['name'],
-                    $row['jenis'],
-                    $row['gudang_name'],
-                    $row['kota_name'],
-                    $row['provinsi_name'],
-                    $row['alamat'],
-                    $row['phone'],
-                ]));
-                if (mb_strpos($haystack, $q) === false) {
-                    return false;
-                }
-            }
-
-            if (is_array($gridFilters)) {
-                foreach ($gridFilters as $colIdx => $rawVal) {
-                    $term = mb_strtolower(trim((string) $rawVal));
-                    if ($term === '') {
-                        continue;
-                    }
-                    $colIdx = (int) $colIdx;
-                    if (!isset($colFilterMap[$colIdx])) {
-                        continue;
-                    }
-                    $field = $colFilterMap[$colIdx];
-                    if (mb_strpos(mb_strtolower((string) ($row[$field] ?? '')), $term) === false) {
-                        return false;
-                    }
-                }
-            }
-
-            return true;
-        }));
-    }
-
-    private function extractDistinctOptions(array $suppliers, string $field): array
-    {
-        $values = [];
-        foreach ($suppliers as $row) {
-            $val = trim((string) ($row[$field] ?? ''));
-            if ($val !== '') {
-                $values[$val] = $val;
-            }
-        }
-        natcasesort($values);
-
-        return array_values($values);
     }
 }

@@ -69,14 +69,15 @@ class TraceabilityApiFetcher
 
     public function fetchSuratJalanList(?string $from = null, ?string $to = null, ?callable $cb = null): int
     {
-        $all = []; $page = 1;
+        $all = []; $offset = 0; $limit = 100; $page = 0;
         do {
-            $res = $this->client->suratJalan($page, 100, 'done', $from, $to);
+            $res = $this->client->suratJalan($offset, $limit, 'done', $from, $to);
             foreach (($res['data'] ?? []) as $r) { $all[] = $r; }
             $pg = $res['pagination'] ?? [];
             $hasNext = !empty($pg['has_next']);
-            if ($cb) { $cb('surat_jalan', $page, count($all), $pg['total_records'] ?? null); }
             $page++;
+            if ($cb) { $cb('surat_jalan', $page, count($all), $pg['total_records'] ?? null); }
+            $offset += $limit;
         } while ($hasNext);
 
         $this->writeJson('surat_jalan_list.json', $all);

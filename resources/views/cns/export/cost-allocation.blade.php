@@ -87,22 +87,18 @@
     </div>
     <div class="col-xl-3 col-md-6 mb-2">
         <div class="metric-card bg-card-orange">
-            <div class="metric-header">Avg Cost / MT</div>
-            <div class="metric-value">$ {{ number_format($summary['avg_cost_per_mt_usd'], 2) }}</div>
-            <div class="metric-sub">Rata-rata per MT (USD)</div>
+            <div class="metric-header">Avg Cost / Qty BC</div>
+            <div class="metric-value">$ {{ number_format($summary['avg_cost_per_bc_qty_usd'], 2) }}</div>
+            <div class="metric-sub">Rp {{ number_format($summary['avg_cost_per_bc_qty_idr'], 0, ',', '.') }} &bull; Qty BC: {{ number_format($summary['total_bc_qty'], 2) }}</div>
             <div class="metric-icon-box"><i class="fe fe-trending-up"></i></div>
         </div>
     </div>
     <div class="col-xl-3 col-md-6 mb-2">
         <div class="metric-card bg-card-coral">
-            <div class="metric-header">Breakdown (USD)</div>
-            <div class="metric-sub mt-2" style="line-height: 1.6;">
-                Freight: <strong>${{ number_format($summary['freight_usd'], 2) }}</strong> &bull;
-                Trucking: <strong>${{ number_format($summary['trucking_usd'], 2) }}</strong><br>
-                Surveyor: <strong>${{ number_format($summary['surveyor_usd'], 2) }}</strong> &bull;
-                Port: <strong>${{ number_format($summary['port_usd'], 2) }}</strong>
-            </div>
-            <div class="metric-icon-box"><i class="fe fe-pie-chart"></i></div>
+            <div class="metric-header">Cost per MT</div>
+            <div class="metric-value">$ {{ number_format($summary['avg_cost_per_mt_usd'], 2) }}</div>
+            <div class="metric-sub">Rp {{ number_format($summary['avg_cost_per_mt_idr'], 0, ',', '.') }} &bull; {{ number_format($summary['total_volume_mt'], 2) }} MT</div>
+            <div class="metric-icon-box"><i class="fe fe-bar-chart-2"></i></div>
         </div>
     </div>
 </div>
@@ -161,6 +157,7 @@
     $gridRows = [];
     foreach ($allocations as $idx => $row) {
         $meta = $metaMap[$row->id] ?? [];
+        $display = $row->formatIndexDisplay();
         $vesselPod = trim(($meta['vessel_name'] ?? '-') . ' (' . ($meta['pod'] ?? '-') . ')');
         $siOrder = collect([$row->si_no ?: ($meta['si_no'] ?? null), $row->order_no ?: ($meta['order_no'] ?? null)])
             ->filter(function ($v) { return $v && $v !== '-'; })
@@ -176,13 +173,20 @@
                 $meta['consignee'] ?? '-',
                 $vesselPod,
                 number_format((float) $row->volume_mt, 2) . ' MT / ' . (int) $row->container_count . ' Ctr',
-                number_format((float) $row->total_freight_usd, 2),
-                number_format((float) $row->total_trucking_usd, 2),
-                number_format((float) $row->total_surveyor_usd, 2),
-                number_format((float) $row->total_port_usd, 2),
+                number_format((float) $row->bc_qty, 2),
+                $display['categories']['freight'],
+                $display['categories']['trucking'],
+                $display['categories']['surveyor'],
+                $display['categories']['port'],
+                $display['categories']['emkl'],
+                $display['categories']['flexibag'],
+                $display['categories']['bl_fee'],
+                $display['categories']['bk'],
+                $display['categories']['pe_bpdpks'],
                 '$' . number_format((float) $row->total_cost_usd, 2),
                 'Rp ' . number_format((float) $row->total_cost_idr, 0, ',', '.'),
-                '$' . number_format((float) $row->cost_per_mt_usd, 2),
+                $display['cost_per_mt'],
+                $display['cost_per_bc_qty'],
                 $row->isFinal() ? 'FINAL' : 'DRAFT',
             ],
         ];
@@ -195,12 +199,12 @@
 
     var CostAllocationGrid = new dhtmlXGridObject('CostAllocationGrid');
     CostAllocationGrid.setImagePath('./dhtmlx/imgs/');
-    CostAllocationGrid.setHeader('No,Allocation No,BC No,SI / Order No,Consignee,Vessel & POD,MT / Ctr,Freight (USD),Trucking (USD),Surveyor (USD),Port (USD),Total (USD),Total (IDR),Cost / MT,Status');
-    CostAllocationGrid.attachHeader('#rspan,#text_filter,#text_filter,#text_filter,#text_filter,#text_filter,#text_filter,#text_filter,#text_filter,#text_filter,#text_filter,#text_filter,#text_filter,#text_filter,#text_filter');
-    CostAllocationGrid.setInitWidths('45,150,145,145,170,180,120,105,105,105,105,115,135,100,85');
-    CostAllocationGrid.setColAlign('center,left,left,left,left,left,right,right,right,right,right,right,right,right,center');
-    CostAllocationGrid.setColSorting('int,str,str,str,str,str,str,str,str,str,str,str,str,str,str');
-    CostAllocationGrid.setColTypes('ron,ro,ro,ro,ro,ro,ro,ro,ro,ro,ro,ro,ro,ro,cns_badge');
+    CostAllocationGrid.setHeader('No,Allocation No,BC No,SI / Order No,Consignee,Vessel & POD,MT / Ctr,Qty BC,Freight,Trucking,Surveyor,Port,EMKL,Flexibag,B/L Fee,BK,PE/BPDPKS,Total (USD),Total (IDR),Cost / MT,Cost / Qty BC,Status');
+    CostAllocationGrid.attachHeader('#rspan,#text_filter,#text_filter,#text_filter,#text_filter,#text_filter,#text_filter,#text_filter,#text_filter,#text_filter,#text_filter,#text_filter,#text_filter,#text_filter,#text_filter,#text_filter,#text_filter,#text_filter,#text_filter,#text_filter,#text_filter,#text_filter');
+    CostAllocationGrid.setInitWidths('45,150,145,145,170,180,120,90,100,100,100,95,95,95,95,90,105,115,135,95,110,85');
+    CostAllocationGrid.setColAlign('center,left,left,left,left,left,right,right,right,right,right,right,right,right,right,right,right,right,right,right,right,center');
+    CostAllocationGrid.setColSorting('int,str,str,str,str,str,str,str,str,str,str,str,str,str,str,str,str,str,str,str,str,str');
+    CostAllocationGrid.setColTypes('ron,ro,ro,ro,ro,ro,ro,ro,ro,ro,ro,ro,ro,ro,ro,ro,ro,ro,ro,ro,ro,cns_badge');
     CostAllocationGrid.attachEvent('onRowDblClicked', function (id) {
         window.location.href = editUrlBase + '/' + id;
     });
@@ -234,7 +238,7 @@
             return false;
         }
         var no = CostAllocationGrid.cells(id, 1).getValue();
-        var status = CostAllocationGrid.cells(id, 14).getValue();
+        var status = CostAllocationGrid.cells(id, CostAllocationGrid.getColumnsNum() - 1).getValue();
         if (status === 'FINAL') {
             swal('Informasi', 'Cost Allocation ' + no + ' berstatus FINAL dan tidak dapat dihapus.', 'info');
             return false;

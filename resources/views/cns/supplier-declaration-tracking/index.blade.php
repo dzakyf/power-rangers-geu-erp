@@ -62,7 +62,7 @@
                     Memuat data Supplier Declaration dari APIPI...
                 </div>
             </div>
-            <div id="DeclarationTrackingGrid" class="cns-grid" style="width:100%;max-width:100%;height:400px;background-color:white;overflow:hidden"></div>
+            <div id="DeclarationTrackingGrid" class="cns-grid" style="width:100%;max-width:100%;height:460px;background-color:white;overflow:hidden"></div>
         </div>
 
         <div class="d-flex justify-content-between align-items-center flex-wrap mt-2 pt-2 border-top" style="gap: 0.5rem;">
@@ -127,10 +127,11 @@
 <script>
     var defaultDateFrom = @json($defaultDateFrom);
     var defaultDateTo = @json($defaultDateTo);
-    var currentPage = 1;
+    var currentOffset = 0;
     var hasNextPage = false;
     var currentSupplierName = null;
     var currentDeclarationId = null;
+    var currentDeclarationGudang = '';
 
     function setGridLoading(isLoading, message) {
         if (isLoading) {
@@ -168,36 +169,46 @@
     DeclarationTrackingGrid.setColAlign("center,left,left,center,right,center,center,center");
     DeclarationTrackingGrid.setColSorting("na,na,na,na,na,na,na,na");
     DeclarationTrackingGrid.setColTypes("ron,ro,ro,ron,ro,ro,cns_badge,ro");
-    DeclarationTrackingGrid.enableAutoHeight(true, 420);
     DeclarationTrackingGrid.enableMultiline(true);
     DeclarationTrackingGrid.setSkin("dhx_skyblue");
-    DeclarationTrackingGrid.attachEvent("onXLS", function () {
-        setGridLoading(true, 'Memuat data Supplier Declaration dari APIPI...');
-    });
-    DeclarationTrackingGrid.attachEvent("onXLE", function () {
-        setGridLoading(false);
-        DeclarationTrackingGrid.setSizes();
+    DeclarationTrackingGrid.init();
 
-        var errMsg = DeclarationTrackingGrid.getUserData('', 'error') || '';
+    function parseXmlUserData(xml) {
+        var meta = {};
+        try {
+            var doc = new DOMParser().parseFromString(xml, 'text/xml');
+            var nodes = doc.querySelectorAll('rows > userdata');
+            for (var i = 0; i < nodes.length; i++) {
+                var key = nodes[i].getAttribute('name');
+                if (key) meta[key] = (nodes[i].textContent || '').trim();
+            }
+        } catch (e) {}
+        return meta;
+    }
+
+    function applyPaginationMeta(meta) {
+        var errMsg = meta.error || '';
         if (errMsg && typeof swal === 'function') {
             swal('Error', 'Gagal mengambil data dari APIPI: ' + errMsg, 'error');
         }
 
-        hasNextPage = DeclarationTrackingGrid.getUserData('', 'has_next') === '1';
-        var totalPages = DeclarationTrackingGrid.getUserData('', 'total_pages') || '1';
-        var totalRecords = DeclarationTrackingGrid.getUserData('', 'total_records') || '0';
-        var rowCount = DeclarationTrackingGrid.getUserData('', 'row_count') || '0';
+        var limit = parseInt($('#page_limit').val(), 10) || 25;
+        var currentPage = Math.floor(currentOffset / limit) + 1;
+        hasNextPage = meta.has_next === '1';
+        var totalPages = meta.total_pages || '1';
+        var totalRecords = meta.total_records || '0';
+        var rowCount = meta.row_count || '0';
 
-        $('#btnPagePrev').prop('disabled', currentPage <= 1);
+        $('#btnPagePrev').prop('disabled', currentOffset <= 0);
         $('#btnPageNext').prop('disabled', !hasNextPage);
         $('#page_info').text('Halaman ' + currentPage + ' dari ' + totalPages + ' (' + rowCount + ' supplier ditampilkan | Total SJ APIPI: ' + totalRecords + ')');
-    });
-    DeclarationTrackingGrid.init();
+    }
 
     function loadPage(forceRefresh) {
+        var limit = parseInt($('#page_limit').val(), 10) || 25;
         var q = new URLSearchParams();
-        q.append('page', currentPage);
-        q.append('limit', $('#page_limit').val() || '25');
+        q.append('offset', currentOffset);
+        q.append('limit', limit);
         q.append('q', $('#filter_q').val() || '');
         q.append('gudang_name', $('#filter_gudang').val() || '');
         q.append('date_from', $('#filter_date_from').val() || '');
@@ -209,30 +220,45 @@
         setGridLoading(true, forceRefresh
             ? 'Menyegarkan data Supplier Declaration dari APIPI...'
             : 'Memuat data Supplier Declaration dari APIPI...');
-        DeclarationTrackingGrid.clearAll();
-        DeclarationTrackingGrid.load('xml-cns-iscc-supplier-declaration-tracking?' + q.toString(), 'xml');
+        $.ajax({
+            url: 'xml-cns-iscc-supplier-declaration-tracking?' + q.toString(),
+            method: 'GET',
+            dataType: 'text'
+        }).done(function (xml) {
+            DeclarationTrackingGrid.clearAll();
+            DeclarationTrackingGrid.parse(xml);
+            DeclarationTrackingGrid.setSizes();
+            applyPaginationMeta(parseXmlUserData(xml));
+        }).fail(function () {
+            DeclarationTrackingGrid.clearAll();
+            applyPaginationMeta({ error: 'Gagal menghubungi server.' });
+        }).always(function () {
+            setGridLoading(false);
+        });
     }
 
     function prevApiPage() {
-        if (currentPage <= 1) return;
-        currentPage--;
+        var limit = parseInt($('#page_limit').val(), 10) || 25;
+        if (currentOffset <= 0) return;
+        currentOffset = Math.max(0, currentOffset - limit);
         loadPage(false);
     }
 
     function nextApiPage() {
+        var limit = parseInt($('#page_limit').val(), 10) || 25;
         if (!hasNextPage) return;
-        currentPage++;
+        currentOffset += limit;
         loadPage(false);
     }
 
     function onLimitChange() {
-        currentPage = 1;
+        currentOffset = 0;
         loadPage(false);
     }
 
     function refreshdata(forceRefresh) {
         if (!forceRefresh) {
-            currentPage = 1;
+            currentOffset = 0;
         }
         loadPage(!!forceRefresh);
     }
@@ -242,13 +268,13 @@
     $('#filter_q').on('keydown', function (e) {
         if (e.key === 'Enter') {
             e.preventDefault();
-            currentPage = 1;
+            currentOffset = 0;
             loadPage(false);
         }
     });
 
     $('#filter_gudang, #filter_date_from, #filter_date_to').on('change', function () {
-        currentPage = 1;
+        currentOffset = 0;
         loadPage(false);
     });
 
@@ -261,7 +287,7 @@
         $('#filter_gudang').val('');
         $('#filter_date_from').val(defaultDateFrom);
         $('#filter_date_to').val(defaultDateTo);
-        currentPage = 1;
+        currentOffset = 0;
         loadPage(false);
     }
 
@@ -295,7 +321,7 @@
 
         var q = new URLSearchParams();
         q.append('supplier', supplierName);
-        q.append('page', currentPage);
+        q.append('offset', currentOffset);
         q.append('limit', $('#page_limit').val() || '25');
         q.append('gudang_name', $('#filter_gudang').val() || '');
         q.append('date_from', $('#filter_date_from').val() || '');
@@ -332,7 +358,7 @@
                     + '<td>' + escHtml(sj.driver_plat || '-') + '</td>'
                     + '<td class="text-right">' + formatKg(sj.qty_real_kg) + ' Kg</td>'
                     + '<td class="text-center">'
-                    + '  <button type="button" class="btn btn-xs btn-info" onclick="openDeclarationDetail(\'' + escHtml(sj.id) + '\')">'
+                    + '  <button type="button" class="btn btn-xs btn-info" data-gudang="' + escHtml(sj.gudang_name || '') + '" onclick="openDeclarationDetail(\'' + escHtml(sj.id) + '\', false, this.getAttribute(\'data-gudang\'))">'
                     + '    <i class="fa fa-file-text-o mr-1"></i>Buka Declaration'
                     + '  </button>'
                     + '</td>'
@@ -374,8 +400,11 @@
         $('#supplierSjListArea').show();
     }
 
-    function openDeclarationDetail(id, forceRefresh) {
+    function openDeclarationDetail(id, forceRefresh, gudangName) {
         currentDeclarationId = id;
+        if (typeof gudangName !== 'undefined') {
+            currentDeclarationGudang = gudangName || '';
+        }
         $('#declarationDetailModalLabel').text('ISCC Supplier Declaration Detail');
         $('#declarationDetailError').hide().text('');
         $('#supplierSjListArea').hide();
@@ -387,7 +416,11 @@
         $('#btnDownloadDeclaration').show().addClass('disabled').attr('href', '#');
         $('#btnPrintDeclaration').show().prop('disabled', true);
 
-        var url = 'cns-iscc-supplier-declaration-tracking/' + encodeURIComponent(id) + (forceRefresh ? '?refresh=1' : '');
+        var q = new URLSearchParams();
+        if (forceRefresh) q.append('refresh', '1');
+        if (currentDeclarationGudang) q.append('gudang_name', currentDeclarationGudang);
+        var qs = q.toString();
+        var url = 'cns-iscc-supplier-declaration-tracking/' + encodeURIComponent(id) + (qs ? '?' + qs : '');
 
         $.getJSON(url)
             .done(function (res) {
@@ -411,7 +444,7 @@
 
     function reloadCurrentDeclaration() {
         if (currentDeclarationId) {
-            openDeclarationDetail(currentDeclarationId, true);
+            openDeclarationDetail(currentDeclarationId, true, currentDeclarationGudang);
         }
     }
 

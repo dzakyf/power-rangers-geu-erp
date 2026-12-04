@@ -1,0 +1,130 @@
+<?php
+
+use App\Permission;
+use App\Role;
+use Illuminate\Database\Migrations\Migration;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
+use Spatie\Permission\PermissionRegistrar;
+
+class AddCnsMassBalanceMenuAndPermission extends Migration
+{
+    public function up()
+    {
+        if (Schema::hasTable('menu_lists')) {
+            $menuData = [
+                'Name'        => 'Mass Balance System',
+                'Path_Loc'    => 'cns-mass-balance',
+                'Modules'     => 'CNS',
+                'Position'    => 4,
+                'Parent_Menu' => 'SS00085',
+                'Urutan'      => 7,
+            ];
+
+            $exists = DB::table('menu_lists')->where('Menu_ID', 'SI00363')->exists();
+            if (!$exists) {
+                DB::table('menu_lists')->insert(array_merge(['Menu_ID' => 'SI00363'], $menuData));
+            } else {
+                DB::table('menu_lists')->where('Menu_ID', 'SI00363')->update($menuData);
+            }
+
+            if (Schema::hasTable('users')) {
+                $users = DB::table('users')
+                    ->where(function ($q) {
+                        $q->where('Main_Menu', 'CNS')
+                            ->orWhere('username', 'admin')
+                            ->orWhere('Priv_ID', 'ADM')
+                            ->orWhere('Sub_Menu', 'like', '%SM00061%')
+                            ->orWhere('Sub_Menu', 'like', '%SS00085%')
+                            ->orWhere('Sub_Menu', 'like', '%SI00362%');
+                    })
+                    ->get();
+
+                foreach ($users as $user) {
+                    $subMenus = array_values(array_filter(explode(',', (string) $user->Sub_Menu)));
+                    $changed = false;
+                    foreach (['SM00061', 'SS00085', 'SI00363'] as $menuId) {
+                        if (!in_array($menuId, $subMenus, true)) {
+                            $subMenus[] = $menuId;
+                            $changed = true;
+                        }
+                    }
+                    if ($changed) {
+                        DB::table('users')->where('id', $user->id)->update([
+                            'Sub_Menu' => implode(',', $subMenus),
+                        ]);
+                    }
+                }
+            }
+        }
+
+        if (Schema::hasTable('permissions')) {
+            $permission = Permission::firstOrCreate(
+                ['name' => 'cns.mass_balance.view', 'guard_name' => 'web'],
+                ['menu_id' => 'SI00363', 'action' => 'view']
+            );
+
+            if (!$permission->menu_id || !$permission->action) {
+                $permission->menu_id = $permission->menu_id ?: 'SI00363';
+                $permission->action = $permission->action ?: 'view';
+                $permission->save();
+            }
+
+            if (Schema::hasTable('roles')) {
+                $adminRoles = Role::whereIn('name', ['ADM', 'super-admin'])->where('guard_name', 'web')->get();
+                foreach ($adminRoles as $role) {
+                    $role->givePermissionTo($permission);
+                }
+
+                if (Schema::hasTable('role_has_permissions')) {
+                    $sourcePermIds = Permission::whereIn('name', [
+                        'cns.tank_draining.view',
+                        'cns.inbound_movement.view',
+                        'cns.inventory_uco.view',
+                    ])->pluck('id')->all();
+
+                    if (!empty($sourcePermIds)) {
+                        $roleIds = DB::table('role_has_permissions')
+                            ->whereIn('permission_id', $sourcePermIds)
+                            ->pluck('role_id')
+                            ->unique();
+
+                        foreach (Role::whereIn('id', $roleIds)->get() as $role) {
+                            $role->givePermissionTo($permission);
+                        }
+                    }
+                }
+            }
+        }
+
+        app(PermissionRegistrar::class)->forgetCachedPermissions();
+    }
+
+    public function down()
+    {
+        if (Schema::hasTable('permissions')) {
+            $perm = Permission::where('name', 'cns.mass_balance.view')->first();
+            if ($perm) {
+                $perm->delete();
+            }
+        }
+
+        if (Schema::hasTable('users')) {
+            $users = DB::table('users')->where('Sub_Menu', 'like', '%SI00363%')->get();
+            foreach ($users as $user) {
+                $subMenus = array_values(array_filter(explode(',', (string) $user->Sub_Menu), function ($id) {
+                    return trim($id) !== '' && trim($id) !== 'SI00363';
+                }));
+                DB::table('users')->where('id', $user->id)->update([
+                    'Sub_Menu' => implode(',', $subMenus),
+                ]);
+            }
+        }
+
+        if (Schema::hasTable('menu_lists')) {
+            DB::table('menu_lists')->where('Menu_ID', 'SI00363')->delete();
+        }
+
+        app(PermissionRegistrar::class)->forgetCachedPermissions();
+    }
+}

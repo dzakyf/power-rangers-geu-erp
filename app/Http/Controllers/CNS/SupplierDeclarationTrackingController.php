@@ -13,12 +13,10 @@ class SupplierDeclarationTrackingController extends Controller
 {
     public const PAGE_CACHE_KEY_PREFIX = 'cns.supplier_declaration_tracking.page.v2.';
     public const WAREHOUSE_CACHE_KEY = 'cns.supplier_declaration_tracking.warehouses.v1';
-    public const INSTOCK_CACHE_KEY_PREFIX = 'cns.supplier_declaration_tracking.instock.v1.';
     public const DETAIL_CACHE_KEY_PREFIX = 'cns.supplier_declaration_tracking.detail.v1.';
     private const CACHE_TTL_SECONDS = 300;
     private const DEFAULT_LIMIT = 25;
     private const MAX_LIMIT = 100;
-    private const INSTOCK_DETAIL_LIMIT = 120;
 
     /** @var ApipiApiClient */
     private $apipi;
@@ -55,14 +53,26 @@ class SupplierDeclarationTrackingController extends Controller
     public function indexXml(Request $request)
     {
         $forceRefresh = $request->boolean('refresh');
-        $page = max(1, (int) $request->query('page', 1));
         $limit = max(1, min(self::MAX_LIMIT, (int) $request->query('limit', self::DEFAULT_LIMIT)));
+        $page = $request->query('page')
+            ? max(1, (int) $request->query('page'))
+            : (int) floor(max(0, (int) $request->query('offset', 0)) / $limit) + 1;
         [$dateFrom, $dateTo] = $this->resolveDateRange($request);
+        $search = trim((string) $request->query('q', ''));
+        $gudang = trim((string) $request->query('gudang_name', ''));
 
         try {
-            $pageData = $this->fetchSuratJalanPage($page, $limit, $dateFrom, $dateTo, $forceRefresh);
+            $pageData = $this->fetchDeclarationTrackingPage(
+                $dateFrom,
+                $dateTo,
+                $search !== '' ? $search : null,
+                $gudang !== '' ? $gudang : null,
+                $page,
+                $limit,
+                $forceRefresh
+            );
         } catch (\Throwable $e) {
-            Log::warning('Failed to load APIPI surat jalan DONE page', ['error' => $e->getMessage()]);
+            Log::warning('Failed to load APIPI declaration tracking page', ['error' => $e->getMessage()]);
             return response(
                 '<?xml version="1.0" encoding="UTF-8"?><rows total_count="0" pos="0"><userdata name="error">' . e($e->getMessage()) . '</userdata></rows>',
                 200,
@@ -70,27 +80,27 @@ class SupplierDeclarationTrackingController extends Controller
             );
         }
 
-        $instockTotals = $this->getInstockTotalsSafe($forceRefresh, $dateFrom, $dateTo);
-        $grouped = $this->groupBySupplier($pageData['rows'], $instockTotals);
-        $filtered = $this->applySupplierFilters($grouped, $request);
-
         $nomor = (($page - 1) * $limit) + 1;
         $bodyXml = '';
 
-        foreach ($filtered as $row) {
-            $rowId = 'sup-' . md5($row['supplier_key']);
-            $jsSupplier = htmlspecialchars(json_encode($row['supplier_name']), ENT_QUOTES, 'UTF-8');
+        foreach ($pageData['rows'] as $row) {
+            $supplierName = (string) ($row['supplier_name'] ?? '');
+            $rowId = 'sup-' . md5(mb_strtolower($supplierName));
+            $gudangList = is_array($row['gudang_names'] ?? null)
+                ? implode(', ', array_filter($row['gudang_names']))
+                : (string) ($row['gudang_names'] ?? '');
+            $jsSupplier = htmlspecialchars(json_encode($supplierName), ENT_QUOTES, 'UTF-8');
             $btnHtml = '<button type="button" class="btn btn-sm btn-info" onclick="openSupplierDeclarations(' . $jsSupplier . ')">'
                 . '<i class="fa fa-file-text-o mr-1"></i>Detail</button>';
 
             $bodyXml .= '<row id="' . e($rowId) . '">';
             $bodyXml .= '<cell>' . $nomor++ . '</cell>';
-            $bodyXml .= '<cell>' . e($row['supplier_name']) . '</cell>';
-            $bodyXml .= '<cell>' . e($row['gudang_names']) . '</cell>';
-            $bodyXml .= '<cell>' . (int) $row['total_sj'] . '</cell>';
-            $bodyXml .= '<cell>' . number_format((float) $row['total_qty_kg'], 2) . '</cell>';
-            $bodyXml .= '<cell>' . e($row['latest_tgl']) . '</cell>';
-            $bodyXml .= '<cell>DONE</cell>';
+            $bodyXml .= '<cell>' . e($supplierName) . '</cell>';
+            $bodyXml .= '<cell>' . e($gudangList !== '' ? $gudangList : '-') . '</cell>';
+            $bodyXml .= '<cell>' . (int) ($row['total_sj'] ?? 0) . '</cell>';
+            $bodyXml .= '<cell>' . number_format((float) ($row['total_qty_kg'] ?? 0), 2) . '</cell>';
+            $bodyXml .= '<cell>' . e((string) ($row['latest_tgl'] ?? '-')) . '</cell>';
+            $bodyXml .= '<cell>' . e($this->resolveRowStatus($row)) . '</cell>';
             $bodyXml .= '<cell><![CDATA[' . $btnHtml . ']]></cell>';
             $bodyXml .= '</row>';
         }
@@ -101,7 +111,7 @@ class SupplierDeclarationTrackingController extends Controller
             . '<userdata name="current_page">' . (int) $pageData['current_page'] . '</userdata>'
             . '<userdata name="total_pages">' . (int) $pageData['total_pages'] . '</userdata>'
             . '<userdata name="total_records">' . (int) $pageData['total_records'] . '</userdata>'
-            . '<userdata name="row_count">' . count($filtered) . '</userdata>'
+            . '<userdata name="row_count">' . count($pageData['rows']) . '</userdata>'
             . $bodyXml
             . '</rows>';
 
@@ -116,64 +126,104 @@ class SupplierDeclarationTrackingController extends Controller
         }
 
         $forceRefresh = $request->boolean('refresh');
-        $page = max(1, (int) $request->query('page', 1));
         $limit = max(1, min(self::MAX_LIMIT, (int) $request->query('limit', self::DEFAULT_LIMIT)));
         [$dateFrom, $dateTo] = $this->resolveDateRange($request);
         $gudang = trim((string) $request->query('gudang_name', ''));
 
         try {
-            $pageData = $this->fetchSuratJalanPage($page, $limit, $dateFrom, $dateTo, $forceRefresh);
-            $rows = $pageData['rows'];
+            $pageData = $this->fetchDeclarationTrackingPage(
+                $dateFrom,
+                $dateTo,
+                $supplier,
+                $gudang !== '' ? $gudang : null,
+                1,
+                $limit,
+                $forceRefresh
+            );
         } catch (\Throwable $e) {
-            Log::warning('Failed to load APIPI surat jalan DONE by supplier', ['supplier' => $supplier, 'error' => $e->getMessage()]);
+            Log::warning('Failed to load APIPI declaration tracking by supplier', ['supplier' => $supplier, 'error' => $e->getMessage()]);
             return response()->json([
                 'message' => 'Gagal mengambil daftar surat jalan dari APIPI: ' . $e->getMessage(),
             ], 502);
         }
 
-        $instockTotals = $this->getInstockTotalsSafe($forceRefresh, $dateFrom, $dateTo);
         $targetKey = mb_strtolower($supplier);
-
-        $matched = array_values(array_filter($rows, function ($row) use ($targetKey, $gudang) {
-            if (mb_strtolower(trim($row['supplier_name'])) !== $targetKey) {
-                return false;
+        $matchedSupplier = null;
+        foreach ($pageData['rows'] as $row) {
+            if (mb_strtolower(trim((string) ($row['supplier_name'] ?? ''))) === $targetKey) {
+                $matchedSupplier = $row;
+                break;
             }
-            if ($gudang !== '' && strcasecmp($row['gudang_name'], $gudang) !== 0) {
-                return false;
-            }
-            return true;
-        }));
+        }
+        if ($matchedSupplier === null && !empty($pageData['rows'])) {
+            $matchedSupplier = $pageData['rows'][0];
+        }
 
-        usort($matched, function ($a, $b) {
+        $sjList = [];
+        foreach (($matchedSupplier['surat_jalan'] ?? []) as $sj) {
+            if (!is_array($sj)) {
+                continue;
+            }
+            $driver = trim((string) ($sj['driver_name'] ?? ''));
+            $plat = trim((string) ($sj['fleet_plat'] ?? ''));
+            $driverPlat = trim(implode(' / ', array_filter([$driver, $plat])));
+            $sjList[] = [
+                'id'          => (string) ($sj['id'] ?? ''),
+                'kode'        => (string) ($sj['kode'] ?? ''),
+                'tgl'         => substr((string) ($sj['tgl'] ?? ''), 0, 10),
+                'gudang_name' => (string) ($sj['gudang_name'] ?? ''),
+                'driver_name' => $driver,
+                'fleet_plat'  => $plat,
+                'driver_plat' => $driverPlat !== '' ? $driverPlat : '-',
+                'qty_real_kg' => round((float) ($sj['qty_real_kg'] ?? 0), 2),
+                'status'      => (string) ($sj['status'] ?? 'DONE'),
+                'ttd'         => (string) ($sj['ttd'] ?? ''),
+            ];
+        }
+
+        usort($sjList, function ($a, $b) {
             return strcmp((string) ($b['tgl'] ?? ''), (string) ($a['tgl'] ?? ''));
         });
 
-        $sjMatchedQty = 0.0;
-        $hasSjMatch = false;
-        foreach ($matched as &$item) {
-            $sjQty = $this->resolveInstockQtyForSj($item['id'], $item['kode'], $instockTotals);
-            $item['qty_real_kg'] = round($sjQty ?? 0.0, 2);
-            if ($sjQty !== null) {
-                $sjMatchedQty += $sjQty;
-                $hasSjMatch = true;
-            }
-        }
-        unset($item);
-
-        if (isset($instockTotals['by_supplier'][$targetKey])) {
-            $totalQty = $instockTotals['by_supplier'][$targetKey];
-        } elseif ($hasSjMatch) {
-            $totalQty = $sjMatchedQty;
-        } else {
-            $totalQty = 0.0;
-        }
-
         return response()->json([
-            'supplier_name' => $supplier,
-            'total_sj'      => count($matched),
-            'total_qty_kg'  => round($totalQty, 2),
-            'surat_jalan'   => $matched,
+            'supplier_name' => (string) ($matchedSupplier['supplier_name'] ?? $supplier),
+            'total_sj'      => (int) ($matchedSupplier['total_sj'] ?? count($sjList)),
+            'total_qty_kg'  => round((float) ($matchedSupplier['total_qty_kg'] ?? 0), 2),
+            'surat_jalan'   => $sjList,
         ]);
+    }
+
+    private function fetchDeclarationTrackingPage(
+        ?string $dateFrom,
+        ?string $dateTo,
+        ?string $search,
+        ?string $gudangName,
+        int $page,
+        int $limit,
+        bool $forceRefresh = false
+    ): array {
+        $cacheKey = self::PAGE_CACHE_KEY_PREFIX . md5(json_encode([$dateFrom, $dateTo, $search, $gudangName, $page, $limit]));
+        if ($forceRefresh) {
+            Cache::forget($cacheKey);
+        }
+
+        return Cache::remember($cacheKey, self::CACHE_TTL_SECONDS, function () use ($dateFrom, $dateTo, $search, $gudangName, $page, $limit) {
+            $res = $this->apipi->declarationTracking($dateFrom, $dateTo, $search, $gudangName, $page, $limit);
+            $rows = is_array($res['data'] ?? null) ? $res['data'] : [];
+            $pg = is_array($res['pagination'] ?? null) ? $res['pagination'] : [];
+            $currentPage = (int) ($pg['current_page'] ?? $page);
+            $hasNext = !empty($pg['has_next']);
+            $totalRecords = (int) ($pg['total_records'] ?? count($rows));
+            $totalPages = (int) ($pg['total_pages'] ?? ($limit > 0 && $totalRecords > 0 ? ceil($totalRecords / $limit) : 1));
+
+            return [
+                'rows'          => $rows,
+                'has_next'      => $hasNext,
+                'current_page'  => max(1, $currentPage),
+                'total_pages'   => max(1, $totalPages),
+                'total_records' => max(count($rows), $totalRecords),
+            ];
+        });
     }
 
     public function show($id, Request $request)
@@ -183,8 +233,10 @@ class SupplierDeclarationTrackingController extends Controller
             return response()->json(['message' => 'ID Surat Jalan tidak valid.'], 422);
         }
 
+        $gudangFallback = trim((string) $request->query('gudang_name', ''));
+
         try {
-            $payload = $this->fetchNormalizedDetail($sjId, $request->boolean('refresh'));
+            $payload = $this->fetchNormalizedDetail($sjId, $request->boolean('refresh'), $gudangFallback);
         } catch (\Throwable $e) {
             Log::warning('Failed to load APIPI surat jalan detail', ['id' => $sjId, 'error' => $e->getMessage()]);
             return response()->json([
@@ -196,7 +248,11 @@ class SupplierDeclarationTrackingController extends Controller
             'declaration' => $payload['declaration'],
             'isPdf'       => false,
         ])->render();
-        $payload['download_url'] = route('cns-iscc-supplier-declaration-tracking.download', ['id' => $sjId]);
+        $downloadParams = ['id' => $sjId];
+        if ($gudangFallback !== '') {
+            $downloadParams['gudang_name'] = $gudangFallback;
+        }
+        $payload['download_url'] = route('cns-iscc-supplier-declaration-tracking.download', $downloadParams);
 
         return response()->json($payload);
     }
@@ -208,7 +264,8 @@ class SupplierDeclarationTrackingController extends Controller
             abort(422, 'ID Surat Jalan tidak valid.');
         }
 
-        $payload = $this->fetchNormalizedDetail($sjId, $request->boolean('refresh'));
+        $gudangFallback = trim((string) $request->query('gudang_name', ''));
+        $payload = $this->fetchNormalizedDetail($sjId, $request->boolean('refresh'), $gudangFallback);
         $html = view('cns.supplier-declaration-tracking.declaration-template', [
             'declaration' => $payload['declaration'],
             'isPdf'       => true,
@@ -238,7 +295,7 @@ class SupplierDeclarationTrackingController extends Controller
         ]);
     }
 
-    private function fetchNormalizedDetail(string $sjId, bool $forceRefresh = false): array
+    private function fetchNormalizedDetail(string $sjId, bool $forceRefresh = false, string $gudangFallback = ''): array
     {
         $cacheKey = self::DETAIL_CACHE_KEY_PREFIX . md5($sjId);
         if ($forceRefresh) {
@@ -249,336 +306,10 @@ class SupplierDeclarationTrackingController extends Controller
             return $this->apipi->suratJalanDetail($sjId);
         });
 
-        return $this->normalizeDetailPayload($sjId, is_array($detail) ? $detail : []);
+        return $this->normalizeDetailPayload($sjId, is_array($detail) ? $detail : [], $gudangFallback);
     }
 
-    /**
-     * Fetch one page from /api-tms/surat-jalan?status=done matching APIPI pagination.
-     *
-     * @return array{rows:array,has_next:bool,current_page:int,total_pages:int,total_records:int}
-     */
-    private function fetchSuratJalanPage(int $page, int $limit, ?string $dateFrom = null, ?string $dateTo = null, bool $forceRefresh = false): array
-    {
-        $cacheKey = self::PAGE_CACHE_KEY_PREFIX . md5(json_encode([$page, $limit, $dateFrom, $dateTo]));
-        if ($forceRefresh) {
-            Cache::forget($cacheKey);
-        }
-
-        return Cache::remember($cacheKey, self::CACHE_TTL_SECONDS, function () use ($page, $limit, $dateFrom, $dateTo) {
-            $res = $this->apipi->suratJalan($page, $limit, 'done', $dateFrom, $dateTo);
-            $data = is_array($res['data'] ?? null) ? $res['data'] : [];
-            $items = [];
-
-            foreach ($data as $row) {
-                if (!is_array($row) || trim((string) ($row['deleted_at'] ?? '')) !== '') {
-                    continue;
-                }
-                $status = strtolower(trim((string) ($row['status'] ?? '')));
-                if ($status !== 'done') {
-                    continue;
-                }
-
-                $driver = trim((string) ($row['driver_name'] ?? ''));
-                $plat = trim((string) ($row['fleet_plat'] ?? ($row['plat_no'] ?? '')));
-                $driverPlat = trim(implode(' / ', array_filter([$driver, $plat])));
-                $supName = trim((string) ($row['supplier_name'] ?? ''));
-                if ($supName === '') {
-                    continue;
-                }
-
-                $items[] = [
-                    'id'             => (string) ($row['id'] ?? ''),
-                    'kode'           => (string) ($row['kode'] ?? ''),
-                    'tgl'            => substr((string) ($row['tgl'] ?? ''), 0, 10),
-                    'supplier_name'  => $supName,
-                    'gudang_name'    => (string) ($row['gudang_name'] ?? ''),
-                    'driver_name'    => $driver,
-                    'fleet_plat'     => $plat,
-                    'driver_plat'    => $driverPlat !== '' ? $driverPlat : '-',
-                    'qty_real_kg'    => (float) ($row['qty_real_kg'] ?? ($row['qty_real'] ?? 0)),
-                    'total_supplier' => (int) ($row['total_supplier'] ?? 0),
-                    'status'         => 'DONE',
-                ];
-            }
-
-            $pg = is_array($res['pagination'] ?? null) ? $res['pagination'] : [];
-            $hasNext = !empty($pg['has_next']) || !empty($res['has_next']);
-            $currentPage = (int) ($pg['current_page'] ?? ($pg['page'] ?? $page));
-            $totalRecords = (int) ($pg['total_records'] ?? ($pg['total'] ?? ($res['total_records'] ?? count($items))));
-            $totalPages = (int) ($pg['total_pages'] ?? ($limit > 0 && $totalRecords > 0 ? ceil($totalRecords / $limit) : 1));
-
-            return [
-                'rows'          => $items,
-                'has_next'      => $hasNext,
-                'current_page'  => max(1, $currentPage),
-                'total_pages'   => max(1, $totalPages),
-                'total_records' => max(count($items), $totalRecords),
-            ];
-        });
-    }
-
-    private function getInstockTotalsSafe(bool $forceRefresh = false, ?string $dateFrom = null, ?string $dateTo = null): array
-    {
-        $empty = ['by_supplier' => [], 'by_sj_id' => [], 'by_sj_kode' => []];
-        $cacheKey = self::INSTOCK_CACHE_KEY_PREFIX . md5(($dateFrom ?? '') . '|' . ($dateTo ?? ''));
-        if ($forceRefresh) {
-            Cache::forget($cacheKey);
-        }
-
-        try {
-            return Cache::remember($cacheKey, self::CACHE_TTL_SECONDS, function () use ($dateFrom, $dateTo) {
-                $bySupplier = [];
-                $bySjId = [];
-                $bySjKode = [];
-                $detailFetched = 0;
-
-                $headers = $this->apipi->allInstock(50, $dateFrom);
-                foreach ($headers as $row) {
-                    if (!is_array($row)) {
-                        continue;
-                    }
-                    $headerDate = substr((string) ($row['tgl'] ?? ($row['in_tgl'] ?? '')), 0, 10);
-                    if ($dateFrom !== null && $headerDate !== '' && $headerDate < $dateFrom) {
-                        continue;
-                    }
-                    if ($dateTo !== null && $headerDate !== '' && $headerDate > $dateTo) {
-                        continue;
-                    }
-
-                    $directQty = $this->extractInstockQty($row);
-                    $hasDirectMeta = !empty($row['supplier_name']) || !empty($row['surat_jalan_id']) || !empty($row['sj_id']) || !empty($row['sj_kode']);
-                    if ($directQty > 0 && $hasDirectMeta) {
-                        $this->accumulateInstockRow($row, $directQty, $bySupplier, $bySjId, $bySjKode);
-                        continue;
-                    }
-
-                    if (empty($row['id'])) {
-                        continue;
-                    }
-
-                    $instockId = $row['id'];
-                    $wasCached = Cache::has('apipi.instock.detail.' . $instockId);
-                    if (!$wasCached && $detailFetched >= self::INSTOCK_DETAIL_LIMIT) {
-                        continue;
-                    }
-
-                    try {
-                        $details = $this->apipi->cachedInstockDetail($instockId);
-                        if (!$wasCached) {
-                            $detailFetched++;
-                        }
-                    } catch (\Throwable $e) {
-                        Log::warning('Failed to load APIPI instock detail', ['id' => $instockId, 'error' => $e->getMessage()]);
-                        continue;
-                    }
-
-                    foreach ((is_array($details) ? $details : []) as $detail) {
-                        if (!is_array($detail) || trim((string) ($detail['deleted_at'] ?? '')) !== '') {
-                            continue;
-                        }
-                        $qty = $this->extractInstockQty($detail);
-                        if ($qty <= 0) {
-                            continue;
-                        }
-                        $this->accumulateInstockRow($detail, $qty, $bySupplier, $bySjId, $bySjKode);
-                    }
-                }
-
-                return [
-                    'by_supplier' => $bySupplier,
-                    'by_sj_id'    => $bySjId,
-                    'by_sj_kode'  => $bySjKode,
-                ];
-            });
-        } catch (\Throwable $e) {
-            Log::warning('Failed to load APIPI instock totals', ['error' => $e->getMessage()]);
-            return $empty;
-        }
-    }
-
-    private function extractInstockQty(array $row): float
-    {
-        foreach (['quantity', 'total_qty', 'qty', 'netto', 'berat', 'weight'] as $key) {
-            if (isset($row[$key]) && is_numeric($row[$key])) {
-                return (float) $row[$key];
-            }
-        }
-        return 0.0;
-    }
-
-    private function accumulateInstockRow(array $row, float $qty, array &$bySupplier, array &$bySjId, array &$bySjKode): void
-    {
-        $supName = trim((string) ($row['supplier_name'] ?? ''));
-        if ($supName !== '') {
-            $key = mb_strtolower($supName);
-            $bySupplier[$key] = ($bySupplier[$key] ?? 0.0) + $qty;
-        }
-
-        foreach (['surat_jalan_id', 'sj_id'] as $idKey) {
-            if (!empty($row[$idKey])) {
-                $sjId = (string) $row[$idKey];
-                $bySjId[$sjId] = ($bySjId[$sjId] ?? 0.0) + $qty;
-                break;
-            }
-        }
-
-        foreach (['surat_jalan_kode', 'sj_kode', 'kode_sj', 'kode_surat_jalan', 'no_sj', 'sj_no'] as $kodeKey) {
-            if (!empty($row[$kodeKey])) {
-                $sjKode = mb_strtolower(trim((string) $row[$kodeKey]));
-                $bySjKode[$sjKode] = ($bySjKode[$sjKode] ?? 0.0) + $qty;
-                break;
-            }
-        }
-    }
-
-    private function resolveInstockQtyForSj(string $sjId, string $sjKode, array $instockTotals): ?float
-    {
-        if ($sjId !== '' && isset($instockTotals['by_sj_id'][$sjId])) {
-            return (float) $instockTotals['by_sj_id'][$sjId];
-        }
-        $kodeKey = mb_strtolower(trim($sjKode));
-        if ($kodeKey !== '' && isset($instockTotals['by_sj_kode'][$kodeKey])) {
-            return (float) $instockTotals['by_sj_kode'][$kodeKey];
-        }
-        return null;
-    }
-
-    private function groupBySupplier(array $rows, array $instockTotals): array
-    {
-        $groups = [];
-
-        foreach ($rows as $row) {
-            $name = trim((string) ($row['supplier_name'] ?? ''));
-            $displayName = $name !== '' ? $name : '-';
-            $key = mb_strtolower($displayName);
-
-            if (!isset($groups[$key])) {
-                $groups[$key] = [
-                    'supplier_key'    => $key,
-                    'supplier_name'   => $displayName,
-                    'gudangs'         => [],
-                    'sj_kodes'        => [],
-                    'total_sj'        => 0,
-                    'sj_instock_qty'  => 0.0,
-                    'has_sj_instock'  => false,
-                    'latest_tgl'      => '',
-                    'status'          => 'DONE',
-                ];
-            }
-
-            $groups[$key]['total_sj']++;
-            $sjQty = $this->resolveInstockQtyForSj((string) ($row['id'] ?? ''), (string) ($row['kode'] ?? ''), $instockTotals);
-            if ($sjQty !== null) {
-                $groups[$key]['sj_instock_qty'] += $sjQty;
-                $groups[$key]['has_sj_instock'] = true;
-            }
-
-            $gudang = trim((string) ($row['gudang_name'] ?? ''));
-            if ($gudang !== '') {
-                $groups[$key]['gudangs'][$gudang] = $gudang;
-            }
-            $kode = trim((string) ($row['kode'] ?? ''));
-            if ($kode !== '') {
-                $groups[$key]['sj_kodes'][$kode] = $kode;
-            }
-            $tgl = (string) ($row['tgl'] ?? '');
-            if ($tgl !== '' && strcmp($tgl, $groups[$key]['latest_tgl']) > 0) {
-                $groups[$key]['latest_tgl'] = $tgl;
-            }
-        }
-
-        $result = [];
-        foreach ($groups as $g) {
-            $gudangs = array_values($g['gudangs']);
-            natcasesort($gudangs);
-
-            if (isset($instockTotals['by_supplier'][$g['supplier_key']])) {
-                $totalQtyKg = (float) $instockTotals['by_supplier'][$g['supplier_key']];
-            } elseif ($g['has_sj_instock']) {
-                $totalQtyKg = (float) $g['sj_instock_qty'];
-            } else {
-                $totalQtyKg = 0.0;
-            }
-
-            $result[] = [
-                'supplier_key'  => $g['supplier_key'],
-                'supplier_name' => $g['supplier_name'],
-                'gudang_names'  => !empty($gudangs) ? implode(', ', $gudangs) : '-',
-                'gudangs_list'  => $gudangs,
-                'sj_kodes_str'  => implode(' ', array_values($g['sj_kodes'])),
-                'total_sj'      => $g['total_sj'],
-                'total_qty_kg'  => round($totalQtyKg, 2),
-                'latest_tgl'    => $g['latest_tgl'] !== '' ? $g['latest_tgl'] : '-',
-                'status'        => 'DONE',
-            ];
-        }
-
-        usort($result, function ($a, $b) {
-            return strcasecmp($a['supplier_name'], $b['supplier_name']);
-        });
-
-        return $result;
-    }
-
-    private function applySupplierFilters(array $groups, Request $request): array
-    {
-        $q = mb_strtolower(trim((string) $request->query('q', '')));
-        $gudang = trim((string) $request->query('gudang_name', ''));
-        $gridFilters = $request->query('filter', []);
-
-        $colFilterMap = [
-            1 => 'supplier_name',
-            2 => 'gudang_names',
-            5 => 'latest_tgl',
-        ];
-
-        return array_values(array_filter($groups, function ($row) use ($q, $gudang, $gridFilters, $colFilterMap) {
-            if ($gudang !== '') {
-                $matchedGudang = false;
-                foreach ($row['gudangs_list'] as $g) {
-                    if (strcasecmp($g, $gudang) === 0) {
-                        $matchedGudang = true;
-                        break;
-                    }
-                }
-                if (!$matchedGudang) {
-                    return false;
-                }
-            }
-
-            if ($q !== '') {
-                $haystack = mb_strtolower(implode(' ', [
-                    $row['supplier_name'],
-                    $row['gudang_names'],
-                    $row['sj_kodes_str'],
-                ]));
-                if (mb_strpos($haystack, $q) === false) {
-                    return false;
-                }
-            }
-
-            if (is_array($gridFilters)) {
-                foreach ($gridFilters as $colIdx => $rawVal) {
-                    $term = mb_strtolower(trim((string) $rawVal));
-                    if ($term === '') {
-                        continue;
-                    }
-                    $colIdx = (int) $colIdx;
-                    if (!isset($colFilterMap[$colIdx])) {
-                        continue;
-                    }
-                    $field = $colFilterMap[$colIdx];
-                    if (mb_strpos(mb_strtolower((string) ($row[$field] ?? '')), $term) === false) {
-                        return false;
-                    }
-                }
-            }
-
-            return true;
-        }));
-    }
-
-    private function normalizeDetailPayload(string $sjId, array $detail): array
+    private function normalizeDetailPayload(string $sjId, array $detail, string $gudangFallback = ''): array
     {
         $header = is_array($detail['header'] ?? null) ? $detail['header'] : $detail;
         $rawDetails = is_array($detail['details'] ?? null) ? $detail['details'] : [];
@@ -607,6 +338,8 @@ class SupplierDeclarationTrackingController extends Controller
                 'supplier_gps'    => (string) ($line['supplier_gps'] ?? ($line['gps'] ?? ($line['supplier']['gps'] ?? ''))),
                 'supplier_phone'  => (string) ($line['supplier_phone'] ?? ($line['phone'] ?? ($line['supplier']['phone'] ?? ''))),
                 'pic_name'        => (string) ($line['pic_name'] ?? ($line['supplier_pic'] ?? ($line['supplier']['pic_name'] ?? ''))),
+                'karyawan'        => (string) ($line['karyawan'] ?? ($line['supplier']['karyawan'] ?? '')),
+                'gudang_name'     => (string) ($line['gudang_name'] ?? ''),
                 'kota_name'       => (string) ($line['kota_name'] ?? ($line['supplier']['kota_name'] ?? '')),
                 'provinsi_name'   => (string) ($line['provinsi_name'] ?? ($line['supplier']['provinsi_name'] ?? '')),
                 'wo_code'         => (string) ($line['wo_code'] ?? ($line['wo_id'] ?? '-')),
@@ -640,9 +373,19 @@ class SupplierDeclarationTrackingController extends Controller
             ])));
         }
         $phone = trim((string) ($header['supplier_phone'] ?? ($header['phone'] ?? ($firstLine['supplier_phone'] ?? ''))));
-        $picName = trim((string) ($header['pic_name'] ?? ($header['supplier_pic'] ?? ($firstLine['pic_name'] ?? ''))));
+        $karyawan = trim((string) ($header['karyawan'] ?? ($firstLine['karyawan'] ?? '')));
+        if ($karyawan === '') {
+            $lookupName = trim((string) ($firstLine['supplier_name'] ?? ''));
+            if ($lookupName === '' || $lookupName === '-') {
+                $lookupName = $headerSupplier;
+            }
+            $karyawan = $this->resolveSupplierKaryawan($lookupName, $firstLine['supplier_id'] ?? null);
+        }
+        $gudangName = trim((string) ($header['gudang_name'] ?? ($firstLine['gudang_name'] ?? '')));
+        if ($gudangName === '') {
+            $gudangName = trim($gudangFallback);
+        }
         $ttd = $header['ttd'] ?? ($detail['ttd'] ?? ($firstLine['ttd'] ?? null));
-        $kota = trim((string) ($header['kota_name'] ?? ($firstLine['kota_name'] ?? '')));
 
         return [
             'header' => [
@@ -651,7 +394,7 @@ class SupplierDeclarationTrackingController extends Controller
                 'tgl'           => $tglRaw,
                 'status'        => strtoupper((string) ($header['status'] ?? 'DONE')),
                 'supplier_name' => $headerSupplier !== '' ? $headerSupplier : '-',
-                'gudang_name'   => (string) ($header['gudang_name'] ?? '-'),
+                'gudang_name'   => $gudangName !== '' ? $gudangName : '-',
                 'driver_name'   => (string) ($header['driver_name'] ?? '-'),
                 'fleet_plat'    => (string) ($header['fleet_plat'] ?? ($header['plat_no'] ?? '-')),
                 'qty_real_kg'   => $headerQty,
@@ -662,15 +405,57 @@ class SupplierDeclarationTrackingController extends Controller
                 'alamat'           => $alamat !== '' ? $alamat : '-',
                 'gps'              => $gps !== '' ? $gps : '-',
                 'phone'            => $phone !== '' ? $phone : '-',
-                'place'            => $kota !== '' ? $kota : 'Malang',
+                'gudang_name'      => $gudangName !== '' ? $gudangName : '-',
                 'tanggal'          => $tanggalFormatted,
-                'pic_name'         => $picName !== '' ? $picName : ($headerSupplier !== '' ? $headerSupplier : '-'),
+                'karyawan'         => $karyawan !== '' ? $karyawan : '-',
                 'ttd'              => $ttd,
                 'is_five_tons'     => false,
                 'is_animal_origin' => false,
             ],
             'details' => $lines,
         ];
+    }
+
+    private function resolveSupplierKaryawan(string $supplierName, $supplierId = null): string
+    {
+        if ($supplierName === '' || $supplierName === '-') {
+            return '';
+        }
+
+        try {
+            $res = $this->apipi->suppliers(200, null, $supplierName);
+            $rows = is_array($res['data'] ?? null) ? $res['data'] : (is_array($res) ? $res : []);
+            $targetId = $supplierId !== null && $supplierId !== '' ? (string) $supplierId : null;
+            $targetName = mb_strtolower($supplierName);
+            $fallback = '';
+
+            foreach ($rows as $row) {
+                if (!is_array($row)) {
+                    continue;
+                }
+                $k = trim((string) ($row['karyawan'] ?? ''));
+                if ($k === '') {
+                    continue;
+                }
+                if ($targetId !== null && isset($row['id']) && (string) $row['id'] === $targetId) {
+                    return $k;
+                }
+                if (mb_strtolower(trim((string) ($row['name'] ?? ''))) === $targetName) {
+                    return $k;
+                }
+                if ($fallback === '') {
+                    $fallback = $k;
+                }
+            }
+
+            return $fallback;
+        } catch (\Throwable $e) {
+            Log::warning('Failed to resolve supplier karyawan from APIPI', [
+                'supplier' => $supplierName,
+                'error'    => $e->getMessage(),
+            ]);
+            return '';
+        }
     }
 
     private function resolveDateRange(Request $request): array
@@ -683,6 +468,27 @@ class SupplierDeclarationTrackingController extends Controller
         }
 
         return [$dateFrom, $dateTo];
+    }
+
+    private function resolveRowStatus(array $row): string
+    {
+        $topStatus = strtoupper(trim((string) ($row['status'] ?? '')));
+        if ($topStatus !== '') {
+            return $topStatus;
+        }
+
+        $statuses = [];
+        foreach (($row['surat_jalan'] ?? []) as $sj) {
+            if (!is_array($sj)) {
+                continue;
+            }
+            $s = strtoupper(trim((string) ($sj['status'] ?? '')));
+            if ($s !== '') {
+                $statuses[$s] = $s;
+            }
+        }
+
+        return !empty($statuses) ? implode(', ', $statuses) : '-';
     }
 
     private function extractDistinctOptions(array $rows, string $field): array

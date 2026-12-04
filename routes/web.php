@@ -60,6 +60,16 @@ use App\Http\Controllers\CNS\ExportChecklistController as CNSExportChecklistCont
 use App\Http\Controllers\CNS\ShipmentCostAllocationController as CNSShipmentCostAllocationController;
 use App\Http\Controllers\CNS\ProductAllocationController;
 use App\Http\Controllers\CNS\SalesForecastController;
+use App\Http\Controllers\CNS\MasterQcParameterController;
+use App\Http\Controllers\CNS\OpsPlanningController;
+use App\Http\Controllers\CNS\IsccAuditCalendarController;
+use App\Http\Controllers\CNS\IsccDocumentChecklistController;
+use App\Http\Controllers\CNS\SupplierSustainabilityRegistryController;
+use App\Http\Controllers\CNS\GeolocationSupplierMappingController;
+use App\Http\Controllers\CNS\SupplierDeclarationTrackingController;
+use App\Http\Controllers\CNS\SustainabilityRiskAssessmentController;
+use App\Http\Controllers\CNS\EvidenceFileStorageController;
+use App\Http\Controllers\CNS\MassBalanceController;
 use App\Http\Controllers\Finance\ExportInvoicingController;
 use App\Http\Controllers\HCGA\MasterApprovalController as HCGAMasterApprovalController;
 use App\Http\Controllers\HCGA\MasterWorkCalendarController as HCGAMasterWorkCalendarController;
@@ -6086,6 +6096,7 @@ Route::post('/po-send-email', [ProcurementController::class, 'sendPOEmail'])->na
     });
     Route::group(['middleware' => 'can:cns.product_allocation.create'], function () use ($productAllocationPref) {
         Route::post("$productAllocationPref", [ProductAllocationController::class, 'store'])->name($productAllocationPref . '.store');
+        Route::post("$productAllocationPref/monthly-quota", [ProductAllocationController::class, 'saveMonthlyQuota'])->name($productAllocationPref . '.monthly-quota');
     });
     Route::group(['middleware' => 'can:cns.product_allocation.edit'], function () use ($productAllocationPref) {
         Route::post("$productAllocationPref/{id}/update", [ProductAllocationController::class, 'update'])->name($productAllocationPref . '.update');
@@ -6135,6 +6146,116 @@ Route::post('/po-send-email', [ProcurementController::class, 'sendPOEmail'])->na
     });
 
     $sustainabilityPref = "cns-sustainability";
+
+    // OPS Stuffing & Production Planning (Read-only sync view)
+    $opsPlanningPref = "cns-ops-planning";
+    Route::group(['middleware' => 'can:cns.ops_planning.view'], function () use ($opsPlanningPref) {
+        Route::get("$opsPlanningPref", [OpsPlanningController::class, 'index'])->name($opsPlanningPref . '.index');
+        Route::get("$opsPlanningPref-data", [OpsPlanningController::class, 'dataAjax'])->name($opsPlanningPref . '.data');
+        Route::get("xml-$opsPlanningPref", [OpsPlanningController::class, 'indexXml'])->name($opsPlanningPref . '.xml');
+        Route::get("xml-$opsPlanningPref-quota", [OpsPlanningController::class, 'indexQuotaXml'])->name($opsPlanningPref . '.quota-xml');
+    });
+
+    // Master Parameter QC (SI00360)
+    $masterQcParamPref = "cns-master-qc-parameter";
+    Route::group(['middleware' => 'can:cns.qc_parameter.view'], function () use ($masterQcParamPref) {
+        Route::get("$masterQcParamPref", [MasterQcParameterController::class, 'index'])->name($masterQcParamPref . '.index');
+        Route::get("xml-$masterQcParamPref", [MasterQcParameterController::class, 'xmlData'])->name($masterQcParamPref . '.xml');
+    });
+    Route::group(['middleware' => 'can:cns.qc_parameter.create'], function () use ($masterQcParamPref) {
+        Route::post("$masterQcParamPref-store", [MasterQcParameterController::class, 'store'])->name($masterQcParamPref . '.store');
+    });
+    Route::group(['middleware' => 'can:cns.qc_parameter.edit'], function () use ($masterQcParamPref) {
+        Route::post("$masterQcParamPref-update/{id}", [MasterQcParameterController::class, 'update'])->name($masterQcParamPref . '.update');
+        Route::post("$masterQcParamPref-activate/{id}", [MasterQcParameterController::class, 'activate'])->name($masterQcParamPref . '.activate');
+    });
+    Route::group(['middleware' => 'can:cns.qc_parameter.delete'], function () use ($masterQcParamPref) {
+        Route::post("$masterQcParamPref-delete/{id}", [MasterQcParameterController::class, 'destroy'])->name($masterQcParamPref . '.delete');
+    });
+
+    // ISCC Sustainability > Recertification Audit > Document Checklist
+    $isccChecklistPref = "cns-iscc-document-checklist";
+    Route::group(['middleware' => 'can:cns.iscc_document_checklist.view'], function () use ($isccChecklistPref) {
+        Route::get("$isccChecklistPref", [IsccDocumentChecklistController::class, 'index'])->name($isccChecklistPref . '.index');
+        Route::get("xml-$isccChecklistPref", [IsccDocumentChecklistController::class, 'indexXml'])->name($isccChecklistPref . '.xml');
+        Route::get("$isccChecklistPref/files/{fileId}/view", [IsccDocumentChecklistController::class, 'viewFile'])->name($isccChecklistPref . '.files.view');
+        Route::get("$isccChecklistPref/files/{fileId}/download", [IsccDocumentChecklistController::class, 'downloadFile'])->name($isccChecklistPref . '.files.download');
+    });
+    Route::group(['middleware' => 'can:cns.iscc_document_checklist.edit'], function () use ($isccChecklistPref) {
+        Route::get("$isccChecklistPref/create", [IsccDocumentChecklistController::class, 'create'])->name($isccChecklistPref . '.create');
+        Route::post("$isccChecklistPref", [IsccDocumentChecklistController::class, 'store'])->name($isccChecklistPref . '.store');
+        Route::post("$isccChecklistPref/{id}/update", [IsccDocumentChecklistController::class, 'update'])->name($isccChecklistPref . '.update');
+        Route::post("$isccChecklistPref/{id}/upload", [IsccDocumentChecklistController::class, 'uploadFiles'])->name($isccChecklistPref . '.upload');
+        Route::post("$isccChecklistPref/{id}/submit", [IsccDocumentChecklistController::class, 'submitFinal'])->name($isccChecklistPref . '.submit');
+        Route::delete("$isccChecklistPref/files/{fileId}", [IsccDocumentChecklistController::class, 'deleteFile'])->name($isccChecklistPref . '.files.delete');
+    });
+    Route::group(['middleware' => 'can:cns.iscc_document_checklist.view'], function () use ($isccChecklistPref) {
+        Route::get("$isccChecklistPref/{id}", [IsccDocumentChecklistController::class, 'show'])->name($isccChecklistPref . '.show');
+    });
+
+    // ISCC Sustainability > Recertification Audit > Audit Calendar
+    $isccCalendarPref = "cns-iscc-audit-calendar";
+    Route::group(['middleware' => 'can:cns.iscc_audit_calendar.view'], function () use ($isccCalendarPref) {
+        Route::get("$isccCalendarPref", [IsccAuditCalendarController::class, 'index'])->name($isccCalendarPref . '.index');
+        Route::get("$isccCalendarPref/events", [IsccAuditCalendarController::class, 'events'])->name($isccCalendarPref . '.events');
+    });
+    Route::group(['middleware' => 'can:cns.iscc_audit_calendar.edit'], function () use ($isccCalendarPref) {
+        Route::post("$isccCalendarPref/settings", [IsccAuditCalendarController::class, 'updateSettings'])->name($isccCalendarPref . '.settings.update');
+        Route::post("$isccCalendarPref/{id}/schedule", [IsccAuditCalendarController::class, 'updateSchedule'])->name($isccCalendarPref . '.schedule.update');
+        Route::post("$isccCalendarPref/{id}/notify", [IsccAuditCalendarController::class, 'sendNotification'])->name($isccCalendarPref . '.notify');
+    });
+
+    // ISCC Sustainability > Sustainability > Supplier Sustainability Registry
+    $isccSupplierRegistryPref = "cns-iscc-supplier-registry";
+    Route::group(['middleware' => 'can:cns.supplier_sustainability_registry.view'], function () use ($isccSupplierRegistryPref) {
+        Route::get("$isccSupplierRegistryPref", [SupplierSustainabilityRegistryController::class, 'index'])->name($isccSupplierRegistryPref . '.index');
+        Route::get("xml-$isccSupplierRegistryPref", [SupplierSustainabilityRegistryController::class, 'indexXml'])->name($isccSupplierRegistryPref . '.xml');
+    });
+
+    // ISCC Sustainability > Sustainability > Geolocation Supplier Mapping
+    $isccSupplierGeoPref = "cns-iscc-supplier-geolocation";
+    Route::group(['middleware' => 'can:cns.geolocation_supplier_mapping.view'], function () use ($isccSupplierGeoPref) {
+        Route::get("$isccSupplierGeoPref", [GeolocationSupplierMappingController::class, 'index'])->name($isccSupplierGeoPref . '.index');
+        Route::get("xml-$isccSupplierGeoPref", [GeolocationSupplierMappingController::class, 'indexXml'])->name($isccSupplierGeoPref . '.xml');
+        Route::get("export-$isccSupplierGeoPref", [GeolocationSupplierMappingController::class, 'exportExcel'])->name($isccSupplierGeoPref . '.export');
+    });
+
+    // ISCC Sustainability > Sustainability > Supplier Declaration Tracking
+    $isccDeclarationTrackingPref = "cns-iscc-supplier-declaration-tracking";
+    Route::group(['middleware' => 'can:cns.supplier_declaration_tracking.view'], function () use ($isccDeclarationTrackingPref) {
+        Route::get("$isccDeclarationTrackingPref", [SupplierDeclarationTrackingController::class, 'index'])->name($isccDeclarationTrackingPref . '.index');
+        Route::get("xml-$isccDeclarationTrackingPref", [SupplierDeclarationTrackingController::class, 'indexXml'])->name($isccDeclarationTrackingPref . '.xml');
+        Route::get("$isccDeclarationTrackingPref/by-supplier", [SupplierDeclarationTrackingController::class, 'bySupplier'])->name($isccDeclarationTrackingPref . '.by-supplier');
+        Route::get("$isccDeclarationTrackingPref/{id}/download", [SupplierDeclarationTrackingController::class, 'download'])->name($isccDeclarationTrackingPref . '.download');
+        Route::get("$isccDeclarationTrackingPref/{id}", [SupplierDeclarationTrackingController::class, 'show'])->name($isccDeclarationTrackingPref . '.show');
+    });
+
+    // ISCC Sustainability > Sustainability > Sustainability Risk Assessment
+    $isccRiskAssessmentPref = "cns-iscc-sustainability-risk-assessment";
+    Route::group(['middleware' => 'can:cns.sustainability_risk_assessment.view'], function () use ($isccRiskAssessmentPref) {
+        Route::get("$isccRiskAssessmentPref", [SustainabilityRiskAssessmentController::class, 'index'])->name($isccRiskAssessmentPref . '.index');
+        Route::get("xml-$isccRiskAssessmentPref", [SustainabilityRiskAssessmentController::class, 'indexXml'])->name($isccRiskAssessmentPref . '.xml');
+        Route::get("xml-$isccRiskAssessmentPref-subjects", [SustainabilityRiskAssessmentController::class, 'auditSubjectsXml'])->name($isccRiskAssessmentPref . '.subjects-xml');
+    });
+    Route::group(['middleware' => 'can:cns.sustainability_risk_assessment.edit'], function () use ($isccRiskAssessmentPref) {
+        Route::post("$isccRiskAssessmentPref/mark-audit-subject", [SustainabilityRiskAssessmentController::class, 'markAuditSubject'])->name($isccRiskAssessmentPref . '.mark');
+    });
+
+    // ISCC Sustainability > Sustainability > Evidence File Storage
+    $isccEvidenceStoragePref = "cns-iscc-evidence-file-storage";
+    Route::group(['middleware' => 'can:cns.evidence_file_storage.view'], function () use ($isccEvidenceStoragePref) {
+        Route::get("$isccEvidenceStoragePref", [EvidenceFileStorageController::class, 'index'])->name($isccEvidenceStoragePref . '.index');
+        Route::get("xml-$isccEvidenceStoragePref", [EvidenceFileStorageController::class, 'indexXml'])->name($isccEvidenceStoragePref . '.xml');
+        Route::get("$isccEvidenceStoragePref/supplier/{supplierId}/photos", [EvidenceFileStorageController::class, 'supplierPhotos'])->name($isccEvidenceStoragePref . '.supplier-photos');
+    });
+
+    // ISCC Sustainability > Sustainability > Mass Balance System
+    $massBalancePref = "cns-mass-balance";
+    Route::group(['middleware' => 'can:cns.mass_balance.view'], function () use ($massBalancePref) {
+        Route::get("$massBalancePref", [MassBalanceController::class, 'index'])->name($massBalancePref . '.index');
+        Route::get("$massBalancePref/export", [MassBalanceController::class, 'export'])->name($massBalancePref . '.export');
+        Route::post("$massBalancePref/opening-stock", [MassBalanceController::class, 'saveOpeningStock'])->name($massBalancePref . '.opening-stock.save');
+    });
 
     $hcPref = "hrd";
     Route::get("$hcPref-master-approval", [HCGAMasterApprovalController::class, 'index']);
