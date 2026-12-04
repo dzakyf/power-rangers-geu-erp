@@ -293,7 +293,7 @@
                         <table class="table table-sm table-bordered bg-white align-middle mb-0">
                             <thead class="table-light">
                                 <tr>
-                                    <th style="width:70px;">Urut</th>
+                                    <th style="width:90px;">Urut</th>
                                     <th>Judul Item Checklist <span class="text-danger">*</span></th>
                                     <th>Deskripsi / Standar Cek</th>
                                     <th style="width:90px;" class="text-center">Wajib</th>
