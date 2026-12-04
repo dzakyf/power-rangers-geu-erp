@@ -767,6 +767,7 @@ class ItMaintenanceController extends Controller
             ->where(function ($q) {
                 $q->whereNull('Status')->orWhere('Status', '!=', 'DISPOSED');
             })
+            ->whereIn('Asset_Sub_Category', ['IT_PARTS', 'ELECTRONICS', 'IT_HARDWARE', 'IT_SOFTWARE'])
             ->orderBy('Asset_No')
             ->limit(500)
             ->get(['Asset_No', 'Product_Code', 'Product_Description', 'Asset_Location', 'User_Responsible', 'Status']);
